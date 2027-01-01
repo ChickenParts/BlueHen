@@ -5,6 +5,7 @@
 #include "rt/clock.h"
 #include "rt/loop.h"
 #include "service.h"
+#include <unistd.h>
 
 static struct bh_loop *loop;
 static struct bh_transport *port;
@@ -45,6 +46,33 @@ static void too_long(void *arg)
 	bh_loop_quit(loop);
 }
 
+// --trace never shows a key: here one the controller reports (Link Key Notification).
+static void trace_hides_keys(void)
+{
+	struct bh_service *s = bh_service_new(loop, "fake:", true);
+	CHECK(s != NULL);
+	bh_service_start(s);
+	port->cb.link(port->cb.ctx, true);
+	uint8_t p[26] = { 0x04, 0x18, 23, 1, 2, 3, 4, 5, 6 };
+	memset(p + 9, 0xA7, 16);
+	p[25] = 0x05; // key type
+	FILE *f = tmpfile();
+	CHECK(f != NULL);
+	fflush(stderr);
+	int keep = dup(2);
+	dup2(fileno(f), 2);
+	port->cb.rx(port->cb.ctx, p, sizeof p);
+	fflush(stderr);
+	dup2(keep, 2);
+	close(keep);
+	char out[256] = "";
+	rewind(f);
+	CHECK(fread(out, 1, sizeof out - 1, f) > 0);
+	fclose(f);
+	CHECK(strstr(out, "> 04 18 17 01 02 03 04 05 06 **") && strstr(out, "** 05") && !strstr(out, "a7"));
+	bh_service_free(s);
+}
+
 int main(void)
 {
 	loop = bh_loop_new(NULL);
@@ -62,6 +90,7 @@ int main(void)
 	bh_loop_run(loop);
 	CHECK(opened == 2);
 	bh_service_free(s);
+	trace_hides_keys();
 	bh_loop_free(loop);
 	return check_done();
 }

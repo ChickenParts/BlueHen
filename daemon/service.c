@@ -118,11 +118,18 @@ static void on_timer(void *arg)
 }
 
 // ---- the controller core's callbacks ----
+// Keys and passkeys are printed as **.
 static void trace(char way, const uint8_t *p, size_t len)
 {
+	size_t from = 0, n = 0;
+	bh_hci_secret(p, len, &from, &n);
 	fputc(way, stderr);
-	for (size_t i = 0; i < len; i++)
-		fprintf(stderr, " %02x", p[i]);
+	for (size_t i = 0; i < len; i++) {
+		if (i >= from && i - from < n)
+			fputs(" **", stderr);
+		else
+			fprintf(stderr, " %02x", p[i]);
+	}
 	fputc('\n', stderr);
 }
 
@@ -276,6 +283,7 @@ struct bh_service *bh_service_new(struct bh_loop *loop, const char *controller, 
 	if (gethostname(host, sizeof host - 1) != 0)
 		host[0] = 0;
 	bh_utf8_clean(s->adapter.name, sizeof s->adapter.name, (const uint8_t *)host, strlen(host));
+	bh_hci_set_name(&s->hci, s->adapter.name, strlen(s->adapter.name));
 	return s;
 }
 
