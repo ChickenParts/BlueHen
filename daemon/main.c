@@ -1,0 +1,105 @@
+// bluehend --controller SPEC [--ctl PATH] [--no-dbus] [--trace]
+#include "bluehen/transport.h"
+#include "ctl.h"
+#include "rt/loop.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int signal_pipe[2];
+static struct bh_service *service;
+
+static void on_signal(int sig)
+{
+	(void)sig;
+	int keep = errno;
+	if (write(signal_pipe[1], "", 1) < 0) {
+		// full: a byte is already waiting
+	}
+	errno = keep;
+}
+
+static void signalled(void *arg, unsigned events)
+{
+	(void)arg, (void)events;
+	char c[16];
+	if (read(signal_pipe[0], c, sizeof c) > 0)
+		bh_service_shutdown(service);
+}
+
+static int usage(void)
+{
+	fprintf(stderr, "usage: bluehend --controller h4:PATH|linux:hciN [--ctl PATH] [--no-dbus] [--trace]\n");
+	return 2;
+}
+
+// Root's socket goes in /run, a user's in their runtime directory.
+static const char *default_ctl(char *buf, size_t n)
+{
+	if (geteuid() == 0)
+		return "/run/bluehend.sock";
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	if (!dir || snprintf(buf, n, "%s/bluehend.sock", dir) >= (int)n)
+		return NULL;
+	return buf;
+}
+
+int main(int argc, char **argv)
+{
+	const char *controller = NULL, *ctl_path = NULL;
+	bool trace = false;
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--controller") && i + 1 < argc)
+			controller = argv[++i];
+		else if (!strcmp(argv[i], "--ctl") && i + 1 < argc)
+			ctl_path = argv[++i];
+		else if (!strcmp(argv[i], "--no-dbus"))
+			continue; // there is no D-Bus front end yet
+		else if (!strcmp(argv[i], "--trace"))
+			trace = true;
+		else
+			return usage();
+	}
+	char buf[256];
+	if (!ctl_path)
+		ctl_path = default_ctl(buf, sizeof buf);
+	if (!controller || !ctl_path)
+		return usage();
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	bh_port_init();
+	struct bh_loop *loop = bh_loop_new(NULL);
+	if (!loop || pipe(signal_pipe) < 0)
+		return 1;
+	fcntl(signal_pipe[0], F_SETFL, O_NONBLOCK);
+	fcntl(signal_pipe[1], F_SETFL, O_NONBLOCK);
+	fcntl(signal_pipe[0], F_SETFD, FD_CLOEXEC);
+	fcntl(signal_pipe[1], F_SETFD, FD_CLOEXEC);
+	bh_loop_fd(loop, signal_pipe[0], BH_IN, signalled, NULL);
+
+	service = bh_service_new(loop, controller, trace);
+	if (!service)
+		return 1;
+	int err;
+	struct bh_ctl *ctl = bh_ctl_new(loop, service, ctl_path, &err);
+	if (!ctl) {
+		fprintf(stderr, "bluehend: %s: %s\n", ctl_path, strerror(-err));
+		return 1;
+	}
+	signal(SIGPIPE, SIG_IGN);
+	struct sigaction sa = { .sa_handler = on_signal };
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
+
+	bh_service_start(service);
+	int rc = bh_loop_run(loop);
+	bh_ctl_free(ctl);
+	bh_service_free(service);
+	bh_loop_free(loop);
+	close(signal_pipe[0]);
+	close(signal_pipe[1]);
+	return rc ? 1 : 0;
+}

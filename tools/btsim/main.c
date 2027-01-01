@@ -9,6 +9,7 @@
 #include "btsim.h"
 #include "rt/clock.h"
 #include "rt/loop.h"
+#include "rt/unix.h"
 #include "transport/h4frame.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -17,8 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #define OUT_MAX (64u * 1024)
@@ -236,34 +235,6 @@ static bool parse_peer(char *spec, struct btsim_peer *p)
 	return true;
 }
 
-// A socket file nobody listens on is left over from a run that was killed.
-static int listen_on(const char *path)
-{
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
-	if (strlen(path) >= sizeof a.sun_path)
-		return -ENAMETOOLONG;
-	strcpy(a.sun_path, path);
-	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		return -errno;
-	struct stat st;
-	if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode)) {
-		if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
-			close(fd);
-			return -EADDRINUSE;
-		}
-		unlink(path);
-		close(fd);
-		fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	}
-	if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 4) < 0) {
-		int err = errno;
-		close(fd);
-		return -err;
-	}
-	return fd;
-}
-
 static void on_signal(int sig)
 {
 	(void)sig;
@@ -305,7 +276,7 @@ int main(int argc, char **argv)
 	loop = bh_loop_new(NULL);
 	if (!loop)
 		return 1;
-	listen_fd = listen_on(path);
+	listen_fd = bh_unix_listen(path, 0600);
 	if (listen_fd < 0) {
 		fprintf(stderr, "btsim: %s: %s\n", path, strerror(-listen_fd));
 		return 1;
