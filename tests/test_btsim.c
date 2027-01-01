@@ -1,6 +1,7 @@
 // The virtual controller: its command table, inquiry, names, advertising and scan
 // responses, the accept list, one connection with data echoed, what it masks and what it
-// refuses, the controller core brought up against it, and the socket server.
+// refuses, the controller core brought up against it, and the socket server with one
+// controller and with two on one air.
 // Packets are fed in exact-size heap buffers.
 #include "check.h"
 #include "btsim.h"
@@ -151,10 +152,13 @@ static void t_table(void)
 	uint8_t mask[64];
 	btsim_supported_commands(mask);
 	static const struct { int octet, bit; } need[] = {
-		{ 0, 0 }, { 0, 1 }, { 0, 5 }, { 2, 3 }, { 2, 4 }, { 5, 6 }, { 5, 7 }, { 7, 0 }, { 7, 7 }, { 9, 0 },
-		{ 9, 1 }, { 12, 7 }, { 14, 3 }, { 14, 5 }, { 14, 7 }, { 15, 1 }, { 24, 6 }, { 25, 0 }, { 25, 1 },
-		{ 25, 2 }, { 25, 4 }, { 25, 7 }, { 26, 0 }, { 26, 1 }, { 26, 2 }, { 26, 3 }, { 26, 4 }, { 26, 5 },
-		{ 26, 6 }, { 26, 7 }, { 27, 0 },
+		{ 0, 0 }, { 0, 1 }, { 0, 4 }, { 0, 5 }, { 0, 7 }, { 1, 0 }, { 1, 1 }, { 1, 2 }, { 1, 3 }, { 1, 4 },
+		{ 1, 5 }, { 1, 7 }, { 2, 0 }, { 2, 3 }, { 2, 4 }, { 2, 5 }, { 2, 6 }, { 5, 6 }, { 5, 7 }, { 7, 0 },
+		{ 7, 7 }, { 9, 0 }, { 9, 1 }, { 12, 7 }, { 14, 3 }, { 14, 5 }, { 14, 6 }, { 14, 7 }, { 15, 1 },
+		{ 17, 1 }, { 17, 6 }, { 18, 7 }, { 19, 0 }, { 19, 1 }, { 19, 2 }, { 19, 3 }, { 19, 5 }, { 20, 3 },
+		{ 20, 4 }, { 24, 6 }, { 25, 0 }, { 25, 1 }, { 25, 2 }, { 25, 4 }, { 25, 5 }, { 25, 7 }, { 26, 0 },
+		{ 26, 1 }, { 26, 2 }, { 26, 3 }, { 26, 4 }, { 26, 5 }, { 26, 6 }, { 26, 7 }, { 27, 0 }, { 27, 2 },
+		{ 28, 0 }, { 28, 1 }, { 28, 2 }, { 32, 3 },
 	};
 	uint8_t want[64] = { 0 };
 	for (size_t i = 0; i < sizeof need / sizeof need[0]; i++)
@@ -611,6 +615,99 @@ static void t_server(void)
 	CHECK(access(path, F_OK) != 0);
 }
 
+// One H4 packet, an event or ACL data. Its parameters start at r + 3.
+static int read_packet(int fd, uint8_t *r)
+{
+	if (read_all(fd, r, 3))
+		return -1;
+	if (r[0] == BH_H4_EVENT)
+		return read_all(fd, r + 3, r[2]) ? -1 : r[1];
+	if (r[0] != BH_H4_ACL || read_all(fd, r + 3, 2) || r[4] || read_all(fd, r + 5, r[3]))
+		return -1;
+	return 0x100;
+}
+// The next one of this code, whatever comes before it.
+static bool await(int fd, uint8_t *r, int code)
+{
+	for (int i = 0; i < 40; i++) {
+		int got = read_packet(fd, r);
+		if (got == code)
+			return true;
+		if (got < 0)
+			break;
+	}
+	return false;
+}
+static void send_cmd(int fd, uint16_t op, const void *p, size_t n)
+{
+	uint8_t b[4 + 255] = { BH_H4_COMMAND, (uint8_t)op, (uint8_t)(op >> 8), (uint8_t)n };
+	if (n)
+		memcpy(b + 4, p, n);
+	CHECK(write(fd, b, 4 + n) == (ssize_t)(4 + n));
+}
+
+// Two sockets, one air: two hosts find and reach each other.
+static void t_air_server(void)
+{
+	char path[2][64];
+	for (int i = 0; i < 2; i++) {
+		snprintf(path[i], sizeof path[i], "btsim-air%d-%d.sock", i, (int)getpid());
+		unlink(path[i]);
+	}
+	pid_t pid = fork();
+	if (pid == 0) {
+		alarm(60);
+		execl(BTSIM_BIN, "btsim", "--air", path[0], path[1], "--addr", "02:00:00:00:00:07", (char *)NULL);
+		_exit(127);
+	}
+	int a = connect_to(path[0]), b = connect_to(path[1]);
+	CHECK(a >= 0 && b >= 0);
+	alarm(30);
+	uint8_t r[300];
+	send_cmd(b, BH_OP_READ_BD_ADDR, NULL, 0); // the second address is the first one plus one
+	CHECK(await(b, r, BH_EV_COMMAND_COMPLETE) && r[7] == 0x08 && r[12] == 0x02);
+	static const uint8_t mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+	send_cmd(a, BH_OP_SET_EVENT_MASK, mask, 8);
+	send_cmd(b, BH_OP_SET_EVENT_MASK, mask, 8);
+	// LE: B advertises, A connects with a short supervision timeout, data goes over
+	static const uint8_t adv[15] = { 0x20, 0, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0 };
+	send_cmd(b, 0x2006, adv, sizeof adv);
+	send_cmd(b, 0x200A, (const uint8_t[]){ 1 }, 1);
+	CHECK(await(b, r, BH_EV_COMMAND_COMPLETE) && await(b, r, BH_EV_COMMAND_COMPLETE) &&
+	      await(b, r, BH_EV_COMMAND_COMPLETE));
+	uint8_t create[25] = { 0x60, 0, 0x30, 0, 0, 0, 0x08, 0, 0, 0, 0, 0x02 };
+	create[13] = 0x18;
+	create[19] = 20; // 200 ms
+	send_cmd(a, BH_OP_LE_CREATE_CONNECTION, create, sizeof create);
+	CHECK(await(a, r, BH_EV_LE_META) && r[3] == 1 && r[4] == 0);
+	CHECK(await(b, r, BH_EV_LE_META) && r[3] == 1 && r[4] == 0 && r[7] == 1);
+	CHECK(write(a, (const uint8_t[]){ 2, 0x40, 0, 2, 0, 'h', 'i' }, 7) == 7);
+	CHECK(await(b, r, 0x100) && r[5] == 'h' && r[6] == 'i');
+	CHECK(await(a, r, BH_EV_NUM_COMPLETED_PACKETS));
+	// a host that goes takes its controller with it
+	close(b);
+	CHECK(await(a, r, BH_EV_DISCONNECTION_COMPLETE) && r[6] == 0x08);
+	// and the next one gets a fresh one, that can be paged
+	b = connect_to(path[1]);
+	CHECK(b >= 0);
+	send_cmd(b, BH_OP_WRITE_SCAN_ENABLE, (const uint8_t[]){ 2 }, 1);
+	CHECK(await(b, r, BH_EV_COMMAND_COMPLETE));
+	const uint8_t page[13] = { 0x08, 0, 0, 0, 0, 0x02, 0x18, 0xCC, 1, 0, 0, 0, 1 };
+	send_cmd(a, BH_OP_CREATE_CONNECTION, page, sizeof page);
+	CHECK(await(b, r, BH_EV_CONNECTION_REQUEST) && r[3] == 0x07);
+	const uint8_t accept_it[7] = { 0x07, 0, 0, 0, 0, 0x02, 1 };
+	send_cmd(b, BH_OP_ACCEPT_CONNECTION_REQUEST, accept_it, sizeof accept_it);
+	CHECK(await(a, r, BH_EV_CONNECTION_COMPLETE) && r[3] == 0);
+	CHECK(await(b, r, BH_EV_CONNECTION_COMPLETE) && r[3] == 0);
+	close(a);
+	close(b);
+	alarm(0);
+	kill(pid, SIGTERM);
+	int st = 0;
+	CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	CHECK(access(path[0], F_OK) != 0 && access(path[1], F_OK) != 0);
+}
+
 int main(int argc, char **argv)
 {
 	(void)argc, (void)argv;
@@ -624,5 +721,6 @@ int main(int argc, char **argv)
 	t_init_bounds();
 	t_core();
 	t_server();
+	t_air_server();
 	return check_done();
 }
