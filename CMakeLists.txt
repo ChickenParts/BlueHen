@@ -50,6 +50,12 @@ target_link_libraries(bh_rt PUBLIC Threads::Threads)
 set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c)
 add_library(bh_core STATIC ${core_sources})
 
+# ---- transports ----
+set(transport_sources src/transport/transport.c src/transport/h4.c src/transport/linux.c)
+add_library(bh_transport STATIC ${transport_sources})
+target_compile_definitions(bh_transport PRIVATE _GNU_SOURCE)
+target_link_libraries(bh_transport PUBLIC bh_rt)
+
 # ---- the virtual controller ----
 add_library(bh_btsim STATIC tools/btsim/btsim.c)
 target_include_directories(bh_btsim PUBLIC tools/btsim)
@@ -127,6 +133,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 	target_link_options(fuzz_adv PRIVATE -fsanitize=fuzzer,address,undefined)
 	add_dependencies(check fuzz_adv)
 endif()
+bh_test(test_transport SOURCES tests/test_transport.c LIBS bh_transport)
+bh_mutant_test(test_transport SOURCES tests/test_transport.c ${transport_sources} LIBS bh_rt)
 
 set(mutant_files)
 foreach(m IN LISTS mutants)

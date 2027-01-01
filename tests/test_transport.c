@@ -1,0 +1,306 @@
+// Transports: H4 over a stream, cut anywhere; what ends a connection; the send queue;
+// the registry and a port's own transport. The real Linux port is only given names it
+// must refuse: no test opens a controller.
+#include "check.h"
+#include "bluehen/limits.h"
+#include "bluehen/transport.h"
+#include "rt/clock.h"
+#include "rt/loop.h"
+#include "transport/h4frame.h"
+#include "transport/linux.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static struct bh_loop *L;
+static struct bh_transport *T;
+static int n_rx, n_up, n_gone, n_lost, n_blocked;
+static uint8_t rx[8][4200];
+static size_t rx_n[8];
+static bool close_in_rx;
+
+static void on_rx(void *ctx, const uint8_t *p, size_t n)
+{
+	(void)ctx;
+	if (n_rx < 8 && n <= sizeof rx[0]) {
+		memcpy(rx[n_rx], p, n);
+		rx_n[n_rx] = n;
+	}
+	n_rx++;
+	if (close_in_rx) {
+		bh_transport_close(T);
+		T = NULL;
+	}
+}
+static void on_link(void *ctx, bool up)
+{
+	(void)ctx;
+	n_up += up;
+}
+static void on_blocked(void *ctx, bool b)
+{
+	(void)ctx;
+	n_blocked += b ? 1 : 100;
+}
+static void on_lost(void *ctx)
+{
+	(void)ctx;
+	n_lost++;
+}
+static void on_gone(void *ctx)
+{
+	(void)ctx;
+	n_gone++;
+}
+static const struct bh_transport_cb CB = { .rx = on_rx, .link = on_link, .blocked = on_blocked, .lost = on_lost,
+					   .gone = on_gone };
+
+static void quit(void *arg) { bh_loop_quit(arg); }
+static void spin(unsigned ms)
+{
+	bh_loop_timer(L, bh_now_ns() + ms * BH_MS, quit, L);
+	bh_loop_run(L);
+}
+
+static int srv = -1;
+static char path[64];
+// A transport connected to us; our end of the connection.
+static int connected(void)
+{
+	n_rx = n_up = n_gone = 0;
+	close_in_rx = false;
+	char spec[80];
+	snprintf(spec, sizeof spec, "h4:%s", path);
+	int err = 1;
+	T = bh_transport_open(L, spec, &CB, &err);
+	CHECK(T != NULL && err == 0);
+	CHECK(n_up == 0); // nothing before open returns
+	int fd = accept(srv, NULL, NULL);
+	spin(5);
+	CHECK(n_up == 1);
+	return fd;
+}
+static void put(int fd, const void *p, size_t n) { CHECK(write(fd, p, n) == (ssize_t)n); }
+static void drop(int fd)
+{
+	close(fd);
+	if (T)
+		bh_transport_close(T);
+	T = NULL;
+	spin(2);
+}
+
+static void t_frame(void)
+{
+	static const struct { uint8_t b[6]; int head, total; bool host; } k[] = {
+		{ { 1, 3, 12, 1, 0 }, 4, 5, true },   { { 4, 14, 2, 0, 0 }, 3, 5, false },
+		{ { 2, 1, 0, 3, 0 }, 5, 8, false },   { { 3, 1, 0, 2 }, 4, 6, false },
+		{ { 5, 1, 0, 2, 0x40 }, 5, 7, false }, // the top bits of an ISO length are flags
+	};
+	for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+		for (int n = 0; n <= k[i].head; n++) {
+			uint8_t *e = malloc(n ? (size_t)n : 1);
+			memcpy(e, k[i].b, (size_t)n);
+			CHECK(bh_h4_frame(e, (size_t)n, k[i].host) == (n < k[i].head ? 0 : k[i].total));
+			free(e);
+		}
+	}
+	CHECK(bh_h4_frame((const uint8_t[]){ 1, 0, 0, 0 }, 4, false) == -1); // a command from a controller
+	CHECK(bh_h4_frame((const uint8_t[]){ 4, 0, 0 }, 3, true) == -1);     // an event from a host
+	CHECK(bh_h4_frame((const uint8_t[]){ 0 }, 1, false) == -1 && bh_h4_frame((const uint8_t[]){ 6 }, 1, false) == -1);
+	uint8_t big[5] = { 2, 0, 0, (uint8_t)(BH_H4_MAX - 5), (uint8_t)((BH_H4_MAX - 5) >> 8) };
+	CHECK(bh_h4_frame(big, 5, false) == (int)BH_H4_MAX);
+	big[3] = (uint8_t)(BH_H4_MAX - 4);
+	big[4] = (uint8_t)((BH_H4_MAX - 4) >> 8);
+	CHECK(bh_h4_frame(big, 5, false) == -1);
+}
+
+static void t_stream(void)
+{
+	int fd = connected();
+	static const uint8_t stream[] = { 4, 14, 4, 1, 3, 12, 0, 2, 0x40, 0x20, 3, 0, 7, 8, 9, 4, 1, 0 };
+	// split at every byte
+	for (size_t cut = 1; cut < sizeof stream; cut++) {
+		n_rx = 0;
+		put(fd, stream, cut);
+		spin(1);
+		put(fd, stream + cut, sizeof stream - cut);
+		spin(1);
+		CHECK(n_rx == 3 && rx_n[0] == 7 && rx_n[1] == 8 && rx_n[2] == 3 && !memcmp(rx[1], stream + 7, 8));
+	}
+	// a byte at a time
+	n_rx = 0;
+	for (size_t i = 0; i < sizeof stream; i++) {
+		put(fd, stream + i, 1);
+		spin(1);
+	}
+	CHECK(n_rx == 3 && n_gone == 0);
+	// the largest packet
+	static uint8_t big[BH_H4_MAX] = { 2, 1, 0, (uint8_t)(BH_H4_MAX - 5), (uint8_t)((BH_H4_MAX - 5) >> 8) };
+	n_rx = 0;
+	put(fd, big, sizeof big);
+	spin(10);
+	CHECK(n_rx == 1 && rx_n[0] == BH_H4_MAX);
+	// our packets arrive
+	CHECK(bh_transport_send(T, (const uint8_t[]){ 1, 3, 12, 0 }, 4) == 0);
+	uint8_t got[8];
+	CHECK(read(fd, got, sizeof got) == 4 && got[1] == 3);
+	CHECK(bh_transport_send(T, got, 0) == -EINVAL && bh_transport_send(T, big, BH_H4_MAX + 1) == -EINVAL);
+	// the other end closes: gone, once
+	close(fd);
+	spin(30);
+	CHECK(n_gone == 1);
+	CHECK(bh_transport_send(T, got, 4) == -EPIPE);
+	spin(10);
+	CHECK(n_gone == 1);
+	drop(-1);
+}
+
+static void t_bad_input(void)
+{
+	static const uint8_t bad[][6] = { { 9 }, { 1, 3, 12, 0 }, { 2, 1, 0, 0xFF, 0xFF } };
+	static const size_t len[] = { 1, 4, 5 };
+	for (int i = 0; i < 3; i++) {
+		int fd = connected();
+		put(fd, bad[i], len[i]);
+		spin(20);
+		CHECK(n_gone == 1 && n_rx == 0);
+		drop(fd);
+	}
+	// closing from within a callback, with more packets waiting
+	int fd = connected();
+	close_in_rx = true;
+	put(fd, (const uint8_t[]){ 4, 1, 0, 4, 1, 0, 9 }, 7);
+	spin(20);
+	CHECK(n_rx == 1 && n_gone == 0 && T == NULL);
+	drop(fd);
+}
+
+static void t_queue(void)
+{
+	int fd = connected();
+	static uint8_t pkt[4000] = { 2, 1, 0, (uint8_t)3995, 3995 >> 8 };
+	int sent = 0, rc = 0;
+	for (; sent < 10000; sent++) { // nobody reads: the socket fills, then the queue
+		pkt[5] = (uint8_t)sent;
+		rc = bh_transport_send(T, pkt, sizeof pkt);
+		if (rc)
+			break;
+	}
+	CHECK(rc == -EAGAIN && sent >= (int)BH_TX_QUEUE);
+	int queued = sent;
+	// everything accepted arrives whole and in order once the other end reads
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	static uint8_t in[4000];
+	size_t at = 0;
+	int got = 0, idle = 0;
+	bool ok = true;
+	while (idle < 5) {
+		ssize_t n = read(fd, in + at, sizeof in - at);
+		if (n > 0) {
+			at += (size_t)n;
+			if (at == sizeof in) {
+				ok = ok && in[0] == 2 && in[5] == (uint8_t)got;
+				got++;
+				at = 0;
+			}
+			idle = 0;
+		} else {
+			idle++;
+			spin(2);
+		}
+	}
+	CHECK(ok && got == queued && at == 0);
+	CHECK(bh_transport_send(T, pkt, sizeof pkt) == 0);
+	// closing with packets queued frees them
+	for (int i = 0; i < 200; i++)
+		bh_transport_send(T, pkt, sizeof pkt);
+	drop(fd);
+}
+
+// ---- a port's own transport ----
+static struct bh_transport *fake;
+static int fake_closed;
+static char fake_arg[32];
+static int fake_open(struct bh_transport *t, struct bh_loop *l, const char *arg)
+{
+	(void)l;
+	if (!strcmp(arg, "no"))
+		return -EIO;
+	fake = t;
+	snprintf(fake_arg, sizeof fake_arg, "%s", arg);
+	return 0;
+}
+static int fake_send(struct bh_transport *t, const uint8_t *p, size_t n)
+{
+	(void)t, (void)p;
+	return (int)n;
+}
+static void fake_close(struct bh_transport *t)
+{
+	(void)t;
+	fake_closed++;
+}
+static const struct bh_transport_ops FAKE = { "fake", fake_open, fake_send, fake_close };
+
+static void t_registry(void)
+{
+	int err = 0;
+	CHECK(!bh_transport_open(L, "fake:x", &CB, &err) && err == -ENOENT);
+	CHECK(!bh_transport_open(L, "nocolon", &CB, &err) && err == -ENOENT);
+	bh_transport_register(&FAKE);
+	CHECK(!bh_transport_open(L, "fak:x", &CB, &err) && err == -ENOENT);
+	CHECK(!bh_transport_open(L, "fake:no", &CB, &err) && err == -EIO);
+	struct bh_transport *t = bh_transport_open(L, "fake:some:thing", &CB, &err);
+	CHECK(t == fake && err == 0 && !strcmp(fake_arg, "some:thing"));
+	CHECK(bh_transport_send(t, (const uint8_t[]){ 1 }, 1) == 1);
+	n_lost = n_blocked = 0;
+	fake->cb.lost(fake->cb.ctx);
+	fake->cb.blocked(fake->cb.ctx, true);
+	fake->cb.blocked(fake->cb.ctx, false);
+	CHECK(n_lost == 1 && n_blocked == 101);
+	// closing while held waits for the release
+	bh_transport_hold(t);
+	bh_transport_close(t);
+	bh_transport_close(t);
+	CHECK(fake_closed == 0 && bh_transport_send(t, (const uint8_t[]){ 1 }, 1) == -ENODEV);
+	CHECK(!bh_transport_release(t) && fake_closed == 1);
+	bh_transport_close(NULL);
+	// nobody there
+	CHECK(!bh_transport_open(L, "h4:no-such-socket", &CB, &err) && err == -ENOENT);
+	char longpath[200] = "h4:";
+	memset(longpath + 3, 'p', 150);
+	CHECK(!bh_transport_open(L, longpath, &CB, &err) && err == -ENAMETOOLONG);
+#ifdef __linux__
+	// only the name parser: a test must never get as far as a socket
+	static const char *const bad[] = { "", "usb0", "hci", "hcix", "hci0x", "hci-1", "hci65535",
+					   "hci99999999999999999999" };
+	for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+		CHECK(bh_linux_index(bad[i]) == -1);
+	CHECK(bh_linux_index("hci0") == 0 && bh_linux_index("hci12") == 12 && bh_linux_index("hci65534") == 65534);
+#endif
+}
+
+int main(void)
+{
+	L = bh_loop_new(NULL);
+	snprintf(path, sizeof path, "transport-test-%d.sock", (int)getpid());
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	strcpy(a.sun_path, path);
+	srv = socket(AF_UNIX, SOCK_STREAM, 0);
+	unlink(path);
+	CHECK(bind(srv, (struct sockaddr *)&a, sizeof a) == 0 && listen(srv, 4) == 0);
+	alarm(60);
+	t_frame();
+	t_stream();
+	t_bad_input();
+	t_queue();
+	t_registry();
+	close(srv);
+	unlink(path);
+	bh_loop_free(L);
+	return check_done();
+}
