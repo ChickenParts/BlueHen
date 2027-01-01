@@ -8,7 +8,7 @@
 static struct bh_device D;
 static int parse(const void *ad, size_t len)
 {
-	uint8_t *e = malloc(len ? len : 1);
+	uint8_t *e = calloc(1, len ? len : 1);
 	if (len)
 		memcpy(e, ad, len);
 	int rc = bh_adv_parse(&D, e, len);
