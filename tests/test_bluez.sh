@@ -160,6 +160,10 @@ expect "" "$(call /org/bluez org.bluez.AgentManager1 RegisterAgent os /agent NoI
 # filters
 expect_text "Invalid arguments" "$(call $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 1 Transport s wifi)" "bad transport"
 expect_text "Only Transport" "$(bus call -- org.bluez $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 1 RSSI n -60 2>&1)" "other key"
+# what bluetoothctl sends for "scan le"
+expect "" "$(call $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 2 UUIDs as 0 Transport s le)" "no UUIDs"
+expect_text "Only Transport" "$(call $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 1 UUIDs as 1 180f)" "a UUID"
+expect_text "Invalid arguments" "$(call $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 1 UUIDs s 180f)" "bad UUIDs"
 expect "" "$(call $H org.bluez.Adapter1 SetDiscoveryFilter 'a{sv}' 0)" "empty filter"
 
 # removing a device

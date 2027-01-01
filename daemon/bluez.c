@@ -684,7 +684,7 @@ static void stop_discovery(struct bh_bluez *b, DBusMessage *m, const char *sende
 }
 
 // SetDiscoveryFilter(a{sv}): "Transport" is "auto", "bredr" or "le". "DuplicateData" is
-// accepted and changes nothing: changes are always reported.
+// accepted and changes nothing: changes are always reported. So is an empty "UUIDs".
 static void set_filter(struct bh_bluez *b, DBusMessage *m, const char *sender)
 {
 	DBusMessageIter it, dict, entry, var;
@@ -702,6 +702,17 @@ static void set_filter(struct bh_bluez *b, DBusMessage *m, const char *sender)
 		dbus_message_iter_recurse(&entry, &var);
 		if (!strcmp(key, "DuplicateData"))
 			continue;
+		if (!strcmp(key, "UUIDs")) {
+			if (dbus_message_iter_get_arg_type(&var) != DBUS_TYPE_ARRAY ||
+			    dbus_message_iter_get_element_type(&var) != DBUS_TYPE_STRING) {
+				invalid(b, m);
+				return;
+			}
+			DBusMessageIter uuids;
+			dbus_message_iter_recurse(&var, &uuids);
+			if (dbus_message_iter_get_arg_type(&uuids) == DBUS_TYPE_INVALID)
+				continue;
+		}
 		if (strcmp(key, "Transport")) {
 			BLUEZ_ERROR(b, m, "NotSupported", "Only Transport is supported");
 			return;

@@ -25,7 +25,7 @@ Properties: `Address`, `AddressType`, `Name`, `Alias`, `Class`, `Powered`,
   program asks for it, and a program that leaves the bus takes its request with it.
   `NotReady` while off, `InProgress` on a second start, `Failed` on a stop without a start.
 - `SetDiscoveryFilter`: `Transport` (`auto`, `bredr`, `le`). `DuplicateData` is accepted
-  and changes nothing. Any other key is `NotSupported`. `GetDiscoveryFilters` lists
+  and changes nothing, and so is an empty `UUIDs`. Anything else is `NotSupported`. `GetDiscoveryFilters` lists
   `Transport`.
 - `RemoveDevice`.
 - `Powered` can be written. Switching on returns before the controller is ready; wait for
@@ -60,12 +60,14 @@ is `DoesNotExist`.
 
 ## bluetoothctl
 
-Not yet tried: `bluetoothctl` was not available where this was written, so the calls it
-makes are not recorded. To record them, start the daemon on a private bus and watch:
+`show`, `scan on`, `scan le`, `scan off`, `devices`, `info`, `power off`, `power on` and
+`remove` work against the virtual controller. `pair` answers `NotSupported`. It calls
+`GetManagedObjects`, `RegisterAgent`, `SetDiscoveryFilter` (always with `UUIDs`, empty
+unless a filter was set), `StartDiscovery`, `StopDiscovery`, `RemoveDevice` and
+`Properties.Set`. To watch it, start the daemon on a private bus:
 
     dbus-monitor --address "$ADDRESS" "destination='org.bluez'"
-    DBUS_SYSTEM_BUS_ADDRESS="$ADDRESS" bluetoothctl list
-    DBUS_SYSTEM_BUS_ADDRESS="$ADDRESS" bluetoothctl devices
+    DBUS_SYSTEM_BUS_ADDRESS="$ADDRESS" bluetoothctl
 
 ## The bus policy
 
