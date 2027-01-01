@@ -180,6 +180,21 @@ if(DBUS_FOUND)
 	add_dependencies(check dbus_client)
 endif()
 
+# Against Bumble, an independent stack (tests/interop/README.md). `check` does not need it.
+set(BLUEHEN_BUMBLE "" CACHE PATH "Python environment with Bumble, for the interop target")
+if(BLUEHEN_BUMBLE)
+	add_custom_target(interop
+		COMMAND sh ${CMAKE_SOURCE_DIR}/tests/interop/run.sh ${BLUEHEN_BUMBLE}
+			$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>
+		DEPENDS btsim bluehend bluehenctl USES_TERMINAL VERBATIM)
+else()
+	add_custom_target(interop
+		COMMAND ${CMAKE_COMMAND} -E echo
+			"interop: configure with -DBLUEHEN_BUMBLE=<Python environment with Bumble>, see tests/interop/README.md"
+		COMMAND ${CMAKE_COMMAND} -E false
+		VERBATIM)
+endif()
+
 set(mutant_files)
 foreach(m IN LISTS mutants)
 	list(APPEND mutant_files $<TARGET_FILE:${m}>)

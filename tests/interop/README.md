@@ -1,0 +1,38 @@
+# Interoperability tests
+
+[Bumble](https://github.com/google/bumble) is a Bluetooth stack written independently of
+this one. Here it plays the other device. It is optional: `ninja check` needs neither
+Python nor Bumble.
+
+    python3 -m venv ~/bumble && ~/bumble/bin/pip install bumble==0.0.236
+    cmake --preset debug -DBLUEHEN_BUMBLE=$HOME/bumble
+    ninja -C build interop
+
+## The files
+
+- `peer.py` is the peer; `peer.py --help` lists its options. It prints one line of JSON
+  per event.
+- `selftest.py` checks the harness: Bumble pairs with Bumble, over Bumble's virtual
+  controllers and over two `btsim` controllers, and `--refuse`, `--forget` and
+  `--silent-after` are shown to do what they say.
+- `run.sh` runs the above, then has `bluehend` find a Bumble peer of each kind.
+
+**Keys that `peer.py` prints are test keys.** They come from pairings with virtual
+controllers. Do not use `peer.py` with a real device you care about: it writes the keys
+to its output.
+
+## What runs where
+
+Bumble's virtual controller (0.0.236) has no inquiry, no PIN pairing and no classic
+encryption, and it pairs again where a controller would ask the host for a stored link
+key. Anything that needs one of these runs over `btsim` (`--btsim`), which also means the
+controller behind the stack under test is ours, and only the host at the other end is
+Bumble's. LE discovery, connection, pairing and encryption also run on Bumble's
+controllers alone.
+
+## Where Bumble needs help
+
+- A bonded peer's all-zero IRK makes Bumble scan for a private address before it connects;
+  `peer.py` connects to the address it is given.
+- LE pairing without Secure Connections: Bumble as central starts encryption with another
+  key than Bumble as peripheral answers with, so a reconnection between two of them fails.
