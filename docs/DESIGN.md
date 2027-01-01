@@ -4,7 +4,7 @@ Status: design. Nothing here is built yet. **[check]** marks something believed 
 
 ## 1. What it is and why
 
-BlueHen is everything in a Bluetooth system above the raw controller: finding devices, connecting, pairing, and the services on top (keyboards, mice, headphones, phones). It runs in ordinary processes. It is for Linux and for hobby operating systems that want Bluetooth without writing a stack.
+BlueHen is everything in a Bluetooth system above the raw controller: finding devices, connecting, pairing, and the services on top (keyboards, mice, headphones, phones). It normally runs as an ordinary process, and its protocol code can also be built into a kernel. It is for Linux and for hobby operating systems that want Bluetooth without writing a stack.
 
 ### Goals
 
@@ -17,7 +17,7 @@ BlueHen is everything in a Bluetooth system above the raw controller: finding de
 ### Non-goals
 
 - Downloading firmware to controllers. Whatever provides the controller does that first.
-- Code in any kernel. A kernel only has to pass raw packets.
+- Requiring anything in a kernel. Used as a daemon, it only needs the kernel to pass raw packets.
 - Linux's Bluetooth sockets, or running BlueZ itself.
 - Qualification or certification.
 
@@ -32,6 +32,7 @@ BlueHen is everything in a Bluetooth system above the raw controller: finding de
 - A way to send and receive whole HCI packets, or a serial line that carries them.
 - A C library with C11 threads or pthreads, a monotonic clock, and one of `epoll`, `kqueue`, `poll` or `select`.
 - A source of random numbers and OpenSSL, or something else behind the same small interface.
+- In a kernel: the same, as callbacks, and no C library beyond four memory functions.
 - For keyboards and audio: somewhere to send input events and sound.
 
 ## 3. Approaches
@@ -54,7 +55,7 @@ BlueHen is everything in a Bluetooth system above the raw controller: finding de
  |   protocols: L2CAP  SDP  RFCOMM  ATT  SMP  AVDTP        |
  |   controller core (classic + LE)                        |
  |   runtime:   loop, threads, clock, random               |
- |   transports: Linux, H4 stream, or a port's own      |
+ |   transports: Linux, H4 stream, or a port's own         |
  +------+--------------------------------------------------+
         | raw HCI packets                 (userspace above)
       kernel
@@ -82,7 +83,19 @@ Written in C23, built with CMake and Ninja.
 
 Files in `core`, `proto`, `profile` and `codec` get packets and the current time as arguments and hand packets back. They make no system calls. Everything in `rt`, `transport`, `port` and `daemon` may use anything the system has.
 
-This does not limit what BlueHen can use. It is there so a test can say "30 seconds passed" without waiting, feed any parser from a fuzzer, and run two complete stacks against each other in one process.
+The same files can be built into a kernel, as a module for example. For that:
+
+- They use nothing from the C library except `memcpy`, `memmove`, `memset` and `memcmp`.
+- They allocate no memory. The caller provides it, and every table has a fixed limit.
+- They use no floating point, and no function needs more than 1 KB of stack.
+- Random numbers and cryptography are callbacks that may answer later.
+- One caller at a time. The daemon does that with its main thread, a kernel with a lock or a work queue.
+
+Every build also compiles them this way and fails if they need anything more. The kernel supplies locking, timers, and whatever it offers to programs.
+
+Running as a daemon is the recommended way. This code reads data from any stranger in radio range, and a mistake in a process without root does far less harm than one in a kernel.
+
+The rule does not limit what BlueHen can use. It is there so a test can say "30 seconds passed" without waiting, feed any parser from a fuzzer, and run two complete stacks against each other in one process.
 
 ## 5. Runtime
 
