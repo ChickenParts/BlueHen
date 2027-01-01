@@ -1,5 +1,7 @@
-// bluehend --controller SPEC [--ctl PATH] [--no-dbus] [--trace]
+// bluehend --controller SPEC [--ctl PATH] [--no-dbus] [--bus ADDRESS] [--trace]
+// --bus names a D-Bus daemon other than the system bus to be org.bluez on.
 #include "bluehen/transport.h"
+#include "bluez.h"
 #include "ctl.h"
 #include "rt/loop.h"
 #include <errno.h>
@@ -33,7 +35,7 @@ static void signalled(void *arg, unsigned events)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: bluehend --controller h4:PATH|linux:hciN [--ctl PATH] [--no-dbus] [--trace]\n");
+	fprintf(stderr, "usage: bluehend --controller h4:PATH|linux:hciN [--ctl PATH] [--no-dbus] [--bus ADDRESS] [--trace]\n");
 	return 2;
 }
 
@@ -50,15 +52,17 @@ static const char *default_ctl(char *buf, size_t n)
 
 int main(int argc, char **argv)
 {
-	const char *controller = NULL, *ctl_path = NULL;
-	bool trace = false;
+	const char *controller = NULL, *ctl_path = NULL, *bus = NULL;
+	bool trace = false, dbus = true;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "--controller") && i + 1 < argc)
 			controller = argv[++i];
 		else if (!strcmp(argv[i], "--ctl") && i + 1 < argc)
 			ctl_path = argv[++i];
 		else if (!strcmp(argv[i], "--no-dbus"))
-			continue; // there is no D-Bus front end yet
+			dbus = false;
+		else if (!strcmp(argv[i], "--bus") && i + 1 < argc)
+			bus = argv[++i];
 		else if (!strcmp(argv[i], "--trace"))
 			trace = true;
 		else
@@ -90,6 +94,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	struct bh_bluez *bluez = NULL;
+	if (dbus && !(bluez = bh_bluez_new(loop, service, bus))) {
+		fprintf(stderr, "bluehend: cannot offer D-Bus (a build without libdbus needs --no-dbus)\n");
+		return 1;
+	}
 	struct sigaction sa = { .sa_handler = on_signal };
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
@@ -97,6 +106,7 @@ int main(int argc, char **argv)
 	bh_service_start(service);
 	int rc = bh_loop_run(loop);
 	bh_ctl_free(ctl);
+	bh_bluez_free(bluez);
 	bh_service_free(service);
 	bh_loop_free(loop);
 	close(signal_pipe[0]);

@@ -47,6 +47,8 @@ static void refresh(struct bh_service *s)
 	a->blocked = s->rfkill;
 	a->powered = s->hci.state == BH_HCI_READY && !s->user_off && !s->rfkill;
 	a->discovering = bh_disc_active(&s->disc);
+	const uint8_t *c = s->hci.class_of_device;
+	a->cod = (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16;
 	memcpy(a->addr, s->hci.have_bdaddr ? s->hci.bdaddr : a->addr, 6);
 }
 

@@ -11,6 +11,7 @@ struct bh_service;
 struct bh_adapter {
 	uint8_t addr[6]; // least significant byte first
 	char name[BH_NAME_MAX + 1];
+	uint32_t cod; // Class_of_Device
 	bool powered, blocked, discovering;
 };
 

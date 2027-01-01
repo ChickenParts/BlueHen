@@ -12,7 +12,7 @@ fails=0 sim_pid= daemon_pid= scan_pid=
 cleanup() {
 	for p in $scan_pid $daemon_pid $sim_pid; do kill "$p" 2>/dev/null; done
 	wait 2>/dev/null
-	rm -f "$dir"/*.sock "$dir"/*.log
+	rm -f "${dir:?}"/*.sock "${dir:?}"/*.log
 	rmdir "$dir"
 }
 trap cleanup EXIT
