@@ -50,6 +50,13 @@ target_link_libraries(bh_rt PUBLIC Threads::Threads)
 set(core_sources src/core/hci.c)
 add_library(bh_core STATIC ${core_sources})
 
+# ---- the virtual controller ----
+add_library(bh_btsim STATIC tools/btsim/btsim.c)
+target_include_directories(bh_btsim PUBLIC tools/btsim)
+add_executable(btsim tools/btsim/main.c)
+target_compile_definitions(btsim PRIVATE _GNU_SOURCE)
+target_link_libraries(btsim PRIVATE bh_btsim bh_rt)
+
 # ---- tests ----
 enable_testing()
 add_custom_target(check COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j 8
@@ -102,6 +109,12 @@ bh_test(test_loop_pthread SOURCES tests/test_loop.c ${rt_sources} DEFS BH_THREAD
 target_include_directories(test_loop_pthread PRIVATE ${CMAKE_BINARY_DIR}/gen)
 bh_test(test_hci SOURCES tests/test_hci.c LIBS bh_core)
 bh_mutant_test(test_hci SOURCES tests/test_hci.c)
+bh_test(test_btsim SOURCES tests/test_btsim.c LIBS bh_btsim bh_core DEFS "BTSIM_BIN=\"$<TARGET_FILE:btsim>\"")
+add_dependencies(test_btsim btsim)
+bh_mutant_test(test_btsim SOURCES tests/test_btsim.c tools/btsim/btsim.c)
+target_include_directories(test_btsim_mut PRIVATE tools/btsim)
+target_compile_definitions(test_btsim_mut PRIVATE "BTSIM_BIN=\"$<TARGET_FILE:btsim>\"")
+add_dependencies(test_btsim_mut btsim)
 
 set(mutant_files)
 foreach(m IN LISTS mutants)
