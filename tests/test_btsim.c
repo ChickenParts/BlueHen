@@ -563,7 +563,8 @@ static int connect_to(const char *path)
 }
 static void t_server(void)
 {
-	const char *path = "btsim-test.sock";
+	char path[64]; // unique: mutation runs run side by side
+	snprintf(path, sizeof path, "btsim-test-%d.sock", (int)getpid());
 	unlink(path);
 	pid_t pid = fork();
 	if (pid == 0) {

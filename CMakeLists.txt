@@ -47,7 +47,7 @@ target_compile_definitions(bh_rt PRIVATE _GNU_SOURCE)
 target_link_libraries(bh_rt PUBLIC Threads::Threads)
 
 # ---- protocol code: no system calls, nothing from src/rt, src/transport or daemon ----
-set(core_sources src/core/hci.c)
+set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c)
 add_library(bh_core STATIC ${core_sources})
 
 # ---- the virtual controller ----
@@ -115,6 +115,18 @@ bh_mutant_test(test_btsim SOURCES tests/test_btsim.c tools/btsim/btsim.c)
 target_include_directories(test_btsim_mut PRIVATE tools/btsim)
 target_compile_definitions(test_btsim_mut PRIVATE "BTSIM_BIN=\"$<TARGET_FILE:btsim>\"")
 add_dependencies(test_btsim_mut btsim)
+bh_test(test_adv SOURCES tests/test_adv.c LIBS bh_core)
+bh_mutant_test(test_adv SOURCES tests/test_adv.c)
+bh_test(test_discovery SOURCES tests/test_discovery.c LIBS bh_btsim bh_core)
+bh_mutant_test(test_discovery SOURCES tests/test_discovery.c tools/btsim/btsim.c)
+target_include_directories(test_discovery_mut PRIVATE tools/btsim)
+# build/fuzz_adv -max_total_time=60
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+	add_executable(fuzz_adv tests/fuzz_adv.c ${core_sources})
+	target_compile_options(fuzz_adv PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+	target_link_options(fuzz_adv PRIVATE -fsanitize=fuzzer,address,undefined)
+	add_dependencies(check fuzz_adv)
+endif()
 
 set(mutant_files)
 foreach(m IN LISTS mutants)

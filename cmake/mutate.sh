@@ -13,6 +13,23 @@ for t in "$@"; do
 		exit 1
 	fi
 done
+# Mutants run side by side, so the programs must pass that way too: otherwise a clash
+# would count as a kill.
+for t in "$@"; do
+	i=0
+	pids=
+	while [ "$i" -lt "$jobs" ]; do
+		BH_MUTANT=0 "$t" >/dev/null 2>&1 &
+		pids="$pids $!"
+		i=$((i + 1))
+	done
+	for p in $pids; do
+		if ! wait "$p"; then
+			echo "mutate: $t fails when run side by side" >&2
+			exit 1
+		fi
+	done
+done
 count=$(BH_MUTANT_COUNT=1 "$1") || exit 1
 [ "$count" -gt 1 ] || { echo "mutate: no mutation points" >&2; exit 1; }
 
