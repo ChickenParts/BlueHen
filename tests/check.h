@@ -16,15 +16,6 @@ static int checks, fails;
 		} \
 	} while (0)
 
-// A test program with mutation points prints its range of ids for cmake/mutate.sh.
-#define CHECK_BOUNDS(argc, argv, first, last) \
-	do { \
-		if ((argc) > 1 && !strcmp((argv)[1], "--bounds")) { \
-			printf("%d %d %d\n", (int)(first), (int)(last), (int)BH_B_COUNT); \
-			return 0; \
-		} \
-	} while (0)
-
 static inline int check_done(void)
 {
 	printf("%d checks, %d failed\n", checks, fails);

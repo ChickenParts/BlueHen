@@ -1,0 +1,94 @@
+// HCI numbers, each checked against the Bluetooth Core Specification 6.0. Section numbers
+// are Vol 4 Part E unless stated.
+#pragma once
+#include <stdint.h>
+
+#define BH_OP(ogf, ocf) ((uint16_t)(((ogf) << 10) | (ocf))) // 5.4.1
+
+// Link control, 7.1
+#define BH_OP_INQUIRY BH_OP(0x01, 0x0001)                    // 7.1.1
+#define BH_OP_INQUIRY_CANCEL BH_OP(0x01, 0x0002)             // 7.1.2
+#define BH_OP_DISCONNECT BH_OP(0x01, 0x0006)                 // 7.1.6
+#define BH_OP_REMOTE_NAME_REQUEST BH_OP(0x01, 0x0019)        // 7.1.19
+#define BH_OP_REMOTE_NAME_CANCEL BH_OP(0x01, 0x001A)         // 7.1.20
+// Controller and baseband, 7.3
+#define BH_OP_SET_EVENT_MASK BH_OP(0x03, 0x0001)             // 7.3.1
+#define BH_OP_RESET BH_OP(0x03, 0x0003)                      // 7.3.2
+#define BH_OP_WRITE_SCAN_ENABLE BH_OP(0x03, 0x001A)          // 7.3.18 (never sent: we stay invisible)
+#define BH_OP_READ_CLASS_OF_DEVICE BH_OP(0x03, 0x0023)       // 7.3.25
+#define BH_OP_WRITE_INQUIRY_MODE BH_OP(0x03, 0x0045)         // 7.3.50
+#define BH_OP_WRITE_LE_HOST_SUPPORT BH_OP(0x03, 0x006D)      // 7.3.79
+// Informational parameters, 7.4
+#define BH_OP_READ_LOCAL_VERSION BH_OP(0x04, 0x0001)         // 7.4.1
+#define BH_OP_READ_LOCAL_COMMANDS BH_OP(0x04, 0x0002)        // 7.4.2
+#define BH_OP_READ_LOCAL_FEATURES BH_OP(0x04, 0x0003)        // 7.4.3
+#define BH_OP_READ_BUFFER_SIZE BH_OP(0x04, 0x0005)           // 7.4.5
+#define BH_OP_READ_BD_ADDR BH_OP(0x04, 0x0009)               // 7.4.6
+// LE, 7.8
+#define BH_OP_LE_SET_EVENT_MASK BH_OP(0x08, 0x0001)          // 7.8.1
+#define BH_OP_LE_READ_BUFFER_SIZE BH_OP(0x08, 0x0002)        // 7.8.2
+#define BH_OP_LE_READ_LOCAL_FEATURES BH_OP(0x08, 0x0003)     // 7.8.3
+#define BH_OP_LE_SET_RANDOM_ADDRESS BH_OP(0x08, 0x0005)      // 7.8.4
+#define BH_OP_LE_SET_SCAN_PARAMETERS BH_OP(0x08, 0x000B)     // 7.8.10
+#define BH_OP_LE_SET_SCAN_ENABLE BH_OP(0x08, 0x000C)         // 7.8.11
+#define BH_OP_LE_CREATE_CONNECTION BH_OP(0x08, 0x000D)       // 7.8.12
+#define BH_OP_LE_READ_ACCEPT_LIST_SIZE BH_OP(0x08, 0x000F)   // 7.8.14
+
+// Events, 7.7
+#define BH_EV_INQUIRY_COMPLETE 0x01              // 7.7.1
+#define BH_EV_INQUIRY_RESULT 0x02                // 7.7.2
+#define BH_EV_DISCONNECTION_COMPLETE 0x05        // 7.7.5
+#define BH_EV_REMOTE_NAME_COMPLETE 0x07          // 7.7.7
+#define BH_EV_COMMAND_COMPLETE 0x0E              // 7.7.14
+#define BH_EV_COMMAND_STATUS 0x0F                // 7.7.15
+#define BH_EV_NUM_COMPLETED_PACKETS 0x13         // 7.7.19
+#define BH_EV_INQUIRY_RESULT_RSSI 0x22           // 7.7.33
+#define BH_EV_EXTENDED_INQUIRY_RESULT 0x2F       // 7.7.38
+#define BH_EV_LE_META 0x3E                       // 7.7.65
+#define BH_LE_EV_CONNECTION_COMPLETE 0x01        // 7.7.65.1
+#define BH_LE_EV_ADVERTISING_REPORT 0x02         // 7.7.65.2
+
+// Status codes, Vol 1 Part F 1.3
+#define BH_ST_UNKNOWN_CONNECTION 0x02
+#define BH_ST_PAGE_TIMEOUT 0x04
+#define BH_ST_COMMAND_DISALLOWED 0x0C
+#define BH_ST_LOCAL_HOST_TERMINATED 0x16
+
+// Supported_Commands positions as {octet, bit}, 6.27
+#define BH_CMD_INQUIRY 0, 0
+#define BH_CMD_REMOTE_NAME_REQUEST 2, 3
+#define BH_CMD_SET_EVENT_MASK 5, 6
+#define BH_CMD_READ_CLASS_OF_DEVICE 9, 0
+#define BH_CMD_WRITE_INQUIRY_MODE 12, 7
+#define BH_CMD_READ_BUFFER_SIZE 14, 7
+#define BH_CMD_READ_BD_ADDR 15, 1
+#define BH_CMD_WRITE_LE_HOST_SUPPORT 24, 6
+#define BH_CMD_LE_SET_EVENT_MASK 25, 0
+#define BH_CMD_LE_READ_BUFFER_SIZE 25, 1
+#define BH_CMD_LE_READ_LOCAL_FEATURES 25, 2
+#define BH_CMD_LE_READ_ACCEPT_LIST_SIZE 26, 6
+
+// LMP features as {byte, bit}, Vol 2 Part C 3.3
+#define BH_FEAT_RSSI_INQUIRY 3, 6   // feature 30
+#define BH_FEAT_NO_BREDR 4, 5       // feature 37, "BR/EDR Not Supported"
+#define BH_FEAT_LE_CONTROLLER 4, 6  // feature 38
+#define BH_FEAT_EXTENDED_INQUIRY 6, 0 // feature 48
+
+// Set_Event_Mask (7.3.1): the default bits 0-44, bit 46 Extended Inquiry Result, bit 61 LE Meta.
+#define BH_EVENT_MASK UINT64_C(0x20005FFFFFFFFFFF)
+// LE_Set_Event_Mask (7.8.1): the default, which includes connection complete and advertising report.
+#define BH_LE_EVENT_MASK UINT64_C(0x000000000000001F)
+
+#define BH_INITIAL_CREDITS 1 // 4.4: one command outstanding until the controller says otherwise
+
+// H4 packet indicators, Vol 4 Part A, Table 2.1
+#define BH_H4_COMMAND 0x01
+#define BH_H4_ACL 0x02
+#define BH_H4_SCO 0x03
+#define BH_H4_EVENT 0x04
+#define BH_H4_ISO 0x05
+
+// ACL header, 5.4.2: 12 bit handle, then the packet boundary flags.
+#define BH_ACL_HANDLE_MASK 0x0FFFu
+#define BH_ACL_PB_FIRST 0x0000u // first non-automatically-flushable
+#define BH_ACL_PB_CONT 0x1000u  // continuing fragment

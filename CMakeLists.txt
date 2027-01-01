@@ -46,6 +46,10 @@ target_include_directories(bh_rt PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_compile_definitions(bh_rt PRIVATE _GNU_SOURCE)
 target_link_libraries(bh_rt PUBLIC Threads::Threads)
 
+# ---- protocol code: no system calls, nothing from src/rt, src/transport or daemon ----
+set(core_sources src/core/hci.c)
+add_library(bh_core STATIC ${core_sources})
+
 # ---- tests ----
 enable_testing()
 add_custom_target(check COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j 8
@@ -62,6 +66,33 @@ function(bh_test name)
 	add_dependencies(check ${name})
 endfunction()
 
+# The core must stay usable where there is no C library, no floating point and little stack.
+set(freestanding_flags -ffreestanding -fno-stack-protector -U_FORTIFY_SOURCE -O2 -Wframe-larger-than=1024 -Werror)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i.86")
+	list(APPEND freestanding_flags -mno-sse -mno-mmx -mgeneral-regs-only)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+	list(APPEND freestanding_flags -mgeneral-regs-only)
+endif()
+add_custom_target(core_freestanding
+	COMMAND ${CMAKE_COMMAND} -DCC=${CMAKE_C_COMPILER} -DNM=${CMAKE_NM} "-DFLAGS=${freestanding_flags}"
+		"-DSOURCES=${core_sources}" -DROOT=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/freestanding
+		-P ${CMAKE_SOURCE_DIR}/cmake/freestanding.cmake
+	VERBATIM)
+add_dependencies(check core_freestanding)
+
+# Mutation testing: each test program built again so that BH_MUTANT=id switches a check off.
+set(mutants)
+# bh_mutant_test(name SOURCES ... [LIBS ...])
+function(bh_mutant_test name)
+	cmake_parse_arguments(T "" "" "SOURCES;LIBS" ${ARGN})
+	add_executable(${name}_mut EXCLUDE_FROM_ALL ${T_SOURCES} ${core_sources} tests/mutant.c)
+	target_include_directories(${name}_mut PRIVATE tests)
+	target_compile_definitions(${name}_mut PRIVATE _GNU_SOURCE)
+	target_compile_options(${name}_mut PRIVATE -include ${CMAKE_SOURCE_DIR}/tests/mutant.h)
+	target_link_libraries(${name}_mut PRIVATE ${T_LIBS})
+	set(mutants ${mutants} ${name}_mut PARENT_SCOPE)
+endfunction()
+
 bh_test(test_clock SOURCES tests/test_clock.c LIBS bh_rt)
 # The other clock source, used where C23's TIME_MONOTONIC is missing.
 bh_test(test_clock_fallback SOURCES tests/test_clock.c src/rt/clock.c DEFS BH_CLOCK_FALLBACK)
@@ -69,3 +100,13 @@ bh_test(test_loop SOURCES tests/test_loop.c LIBS bh_rt)
 # The pthread mapping of thread.h.
 bh_test(test_loop_pthread SOURCES tests/test_loop.c ${rt_sources} DEFS BH_THREADS_PTHREAD LIBS Threads::Threads)
 target_include_directories(test_loop_pthread PRIVATE ${CMAKE_BINARY_DIR}/gen)
+bh_test(test_hci SOURCES tests/test_hci.c LIBS bh_core)
+bh_mutant_test(test_hci SOURCES tests/test_hci.c)
+
+set(mutant_files)
+foreach(m IN LISTS mutants)
+	list(APPEND mutant_files $<TARGET_FILE:${m}>)
+endforeach()
+add_custom_target(mutate
+	COMMAND sh ${CMAKE_SOURCE_DIR}/cmake/mutate.sh ${CMAKE_SOURCE_DIR}/src/core/bound.h ${mutant_files}
+	DEPENDS ${mutants} USES_TERMINAL VERBATIM)
