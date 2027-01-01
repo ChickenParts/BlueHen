@@ -1,0 +1,30 @@
+{
+	"version": 6,
+	"configurePresets": [
+		{
+			"name": "debug",
+			"displayName": "Debug with sanitizers (clang)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build",
+			"cacheVariables": {
+				"CMAKE_C_COMPILER": "clang",
+				"CMAKE_BUILD_TYPE": "Debug",
+				"BLUEHEN_SANITIZE": "ON"
+			}
+		},
+		{
+			"name": "gcc",
+			"displayName": "Debug with sanitizers (gcc)",
+			"inherits": "debug",
+			"binaryDir": "${sourceDir}/build-gcc",
+			"cacheVariables": { "CMAKE_C_COMPILER": "gcc" }
+		},
+		{
+			"name": "release",
+			"displayName": "Release",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build-release",
+			"cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+		}
+	]
+}
