@@ -79,8 +79,17 @@ static void set_present(struct bh_service *s, bool present)
 static void on_timer(void *arg);
 static void lose_controller(struct bh_service *s);
 
+// A controller that was replugged while Bluetooth is switched off is initialized first:
+// only then is there an adapter that can be switched on again.
+static void apply_block(struct bh_service *s)
+{
+	if (!s->stopping)
+		bh_hci_block(&s->hci, s->rfkill || (s->user_off && s->present), bh_now_ns());
+}
+
 static void settle(struct bh_service *s)
 {
+	apply_block(s);
 	if (s->stopping && bh_hci_idle(&s->hci))
 		bh_loop_quit(s->loop);
 	if (s->timer > 0)
@@ -190,6 +199,7 @@ static void lose_controller(struct bh_service *s)
 	s->transport = NULL;
 	s->rfkill = false;
 	bh_hci_link(&s->hci, false, bh_now_ns());
+	apply_block(s); // what blocked this controller says nothing about the next
 	if (s->stopping)
 		bh_loop_quit(s->loop);
 	later(s);
@@ -219,7 +229,7 @@ static void t_blocked(void *ctx, bool blocked)
 		memset(s->votes, 0, sizeof s->votes);
 		bh_disc_stop(&s->disc, bh_now_ns());
 	}
-	bh_hci_block(&s->hci, blocked || s->user_off, bh_now_ns());
+	apply_block(s);
 	changed(s);
 	settle(s);
 }
@@ -243,7 +253,6 @@ static void open_controller(void *arg)
 	struct bh_service *s = arg;
 	const struct bh_transport_cb cb = { s, t_rx, t_link, t_blocked, t_lost, t_gone };
 	s->reopen = 0;
-	// The core keeps whether it was switched off across controllers.
 	s->transport = bh_transport_open(s->loop, s->spec, &cb, NULL);
 	if (!s->transport)
 		later(s);
@@ -353,7 +362,7 @@ int bh_service_power(struct bh_service *s, bool on)
 		memset(s->votes, 0, sizeof s->votes);
 		bh_disc_stop(&s->disc, bh_now_ns());
 	}
-	bh_hci_block(&s->hci, !on || s->rfkill, bh_now_ns());
+	apply_block(s);
 	changed(s);
 	settle(s);
 	return 0;

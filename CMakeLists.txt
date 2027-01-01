@@ -159,6 +159,8 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 endif()
 bh_test(test_transport SOURCES tests/test_transport.c LIBS bh_transport)
 bh_mutant_test(test_transport SOURCES tests/test_transport.c ${transport_sources} LIBS bh_rt)
+bh_test(test_service SOURCES tests/test_service.c daemon/service.c LIBS bh_core bh_transport bh_rt)
+target_include_directories(test_service PRIVATE daemon)
 add_test(NAME test_daemon COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_daemon.sh
 	$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>)
 set_tests_properties(test_daemon PROPERTIES TIMEOUT 120)

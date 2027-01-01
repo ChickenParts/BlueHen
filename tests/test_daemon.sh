@@ -98,6 +98,17 @@ wait_for 'powered=on' "$ctl" status
 wait_for 'discovering=off' "$ctl" status
 expect 4 "$("$ctl" scan 2 | wc -l)" "devices after replug"
 
+# switched off and replugged: the adapter comes back, still off, and can be switched on
+"$ctl" power off
+wait_for 'powered=off' "$ctl" status
+kill $sim_pid
+wait $sim_pid 2>/dev/null
+wait_for '^adapter=none$' "$ctl" status
+start_btsim
+wait_for 'address=02:00:00:00:00:01 powered=off' "$ctl" status
+"$ctl" power on
+wait_for 'powered=on' "$ctl" status
+
 expect "error: unknown command" "$("$ctl" frobnicate 2>&1)" "bad command"
 expect "error: bad duration" "$("$ctl" scan 0 2>&1)" "bad duration"
 
