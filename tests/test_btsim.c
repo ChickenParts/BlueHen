@@ -45,7 +45,7 @@ static void feed(const void *pkt, size_t len)
 static void cmd(uint16_t op, const void *p, size_t n)
 {
 	uint8_t b[4 + 255] = { BH_H4_COMMAND, (uint8_t)op, (uint8_t)(op >> 8), (uint8_t)n };
-	if (n)
+	if (p && n)
 		memcpy(b + 4, p, n);
 	out.count = 0;
 	feed(b, 4 + n);
@@ -568,6 +568,7 @@ static void t_server(void)
 	unlink(path);
 	pid_t pid = fork();
 	if (pid == 0) {
+		alarm(60); // survives exec: the server cannot outlive a test that dies
 		execl(BTSIM_BIN, "btsim", "--listen", path, "--addr", "02:00:00:00:00:01", "--peer",
 		      "02:00:00:00:00:10,classic,name=Test Speaker,rssi=-55,cod=0x240404", (char *)NULL);
 		_exit(127);
@@ -612,6 +613,7 @@ static void t_server(void)
 int main(int argc, char **argv)
 {
 	(void)argc, (void)argv;
+	signal(SIGPIPE, SIG_IGN); // a server that hangs up is a failed check, not a dead test
 	t_table();
 	t_inquiry();
 	t_names();

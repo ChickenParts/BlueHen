@@ -20,7 +20,7 @@ static void fresh(void) { memset(&D, 0, sizeof D); }
 
 static bool clean_is(const void *src, size_t len, size_t cap, const char *want)
 {
-	uint8_t *e = malloc(len ? len : 1);
+	uint8_t *e = calloc(1, len ? len : 1);
 	memcpy(e, src, len);
 	char *dst = malloc(cap);
 	size_t n = bh_utf8_clean(dst, cap, e, len);

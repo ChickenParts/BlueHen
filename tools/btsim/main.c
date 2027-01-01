@@ -127,6 +127,13 @@ static void accept_ready(void *arg, unsigned events)
 	int fd = accept(listen_fd, NULL, NULL);
 	if (fd < 0)
 		return;
+	// A host that has hung up may not have been noticed yet: look first.
+	for (int i = 0; i < 16 && client >= 0; i++) {
+		uint8_t c;
+		if (recv(client, &c, 1, MSG_PEEK | MSG_DONTWAIT) < 0)
+			break;
+		client_ready(NULL, BH_IN);
+	}
 	if (client >= 0) { // one host at a time
 		close(fd);
 		return;
