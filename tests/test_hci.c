@@ -369,7 +369,8 @@ static void a_init_capability(void)
 		sc_default();
 		CLRCAP(drop[i].octet, drop[i].bit);
 		ready_up();
-		CHECK(B.state == BH_HCI_READY && !sent_op(drop[i].op) && count_cmds() == N_INIT - 1);
+		CHECK(B.state == BH_HCI_READY && !sent_op(drop[i].op) &&
+		      count_cmds() == N_INIT - (drop[i].op == BH_OP_WRITE_SIMPLE_PAIRING_MODE ? 2 : 1)); // takes Secure Connections along
 	}
 	// without LE no LE command is sent even though the bits are set
 	sc_default();
@@ -419,6 +420,9 @@ static void a_init_capability(void)
 		sc_default();
 		S.bad_status_op = INIT_SEQ[k];
 		ready_up();
+		if (INIT_SEQ[k] == BH_OP_WRITE_SIMPLE_PAIRING_MODE || INIT_SEQ[k] == BH_OP_WRITE_SC_HOST_SUPPORT ||
+		    INIT_SEQ[k] == BH_OP_WRITE_LOCAL_NAME || INIT_SEQ[k] == BH_OP_WRITE_EXTENDED_INQUIRY)
+			continue; // a_optional_refused
 		CHECK(B.state == BH_HCI_FAILED && B.st.init_failed == 1 && B.retry_at != 0 && count_cmds() == k + 1);
 	}
 	static const uint16_t parsed[] = {
@@ -994,6 +998,34 @@ static void a_name(void)
 	CHECK(B.name_len == 247 && e && e[1] == 239 && e[3 + 237] == 0xAC);
 }
 
+// A controller may list a command and refuse it all the same. Without these it still works.
+static void a_optional_refused(void)
+{
+	static const uint16_t optional[] = { BH_OP_WRITE_SIMPLE_PAIRING_MODE, BH_OP_WRITE_SC_HOST_SUPPORT,
+					     BH_OP_WRITE_LOCAL_NAME, BH_OP_WRITE_EXTENDED_INQUIRY };
+	resetA();
+	sc_default();
+	ready_up();
+	CHECK(B.ssp && B.secure_connections);
+	for (unsigned i = 0; i < 4; i++) {
+		resetA();
+		sc_default();
+		S.bad_status_op = optional[i];
+		bh_hci_link(&B, true, g_now);
+		sc_run();
+		CHECK(B.state == BH_HCI_READY && B.st.init_failed == 0);
+		CHECK(B.ssp == (i != 0) && B.secure_connections == (i > 1));
+	}
+	// not listed: not there
+	resetA();
+	sc_default();
+	CLRCAP(BH_CMD_WRITE_SIMPLE_PAIRING_MODE);
+	CLRCAP(BH_CMD_WRITE_SC_HOST_SUPPORT);
+	bh_hci_link(&B, true, g_now);
+	sc_run();
+	CHECK(B.state == BH_HCI_READY && !B.ssp && !B.secure_connections);
+}
+
 static void a_secrets(void)
 {
 	static const struct { uint8_t h4[3]; size_t len, from, n; } t[] = {
@@ -1186,6 +1218,7 @@ int main(void)
 	a_pools();
 	a_fair();
 	a_name();
+	a_optional_refused();
 	a_secrets();
 	a_power();
 	a_events();

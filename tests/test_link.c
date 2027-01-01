@@ -960,6 +960,57 @@ static void a_queue_full(void)
 }
 
 // ---- encryption ----
+// A retry that is due survives other traffic: data and other modules' events arriving
+// after it was due must not make the links forget it.
+static void a_retry_outlives_traffic(void)
+{
+	static const uint8_t junk[2];
+	for (int way = 0; way < 2; way++) {
+		up();
+		classic_up(A, 0x40);
+		S.silent_op = BH_OP_READ_BD_ADDR;
+		while (bh_hci_cmd(&H, BH_OP_READ_BD_ADDR, NULL, 0, 1) == 0)
+			;
+		CHECK(bh_link_disconnect(&L, 0x40, BH_ST_REMOTE_USER_TERMINATED, g_now) == 0);
+		CHECK(bh_links_next(&L) == g_now + BH_RETRY_NS);
+		g_now += BH_RETRY_NS + MS;
+		if (way == 0)
+			acl_in(0x2040, "late");
+		else
+			evt(0x20, junk, 2); // not one of ours
+		CHECK(bh_links_next(&L) <= g_now);
+		// Asking again after the tick must not ask for an immediate one forever.
+		bh_links_tick(&L, g_now);
+		CHECK(bh_links_next(&L) > g_now);
+	}
+	// The same for a disconnect that was refused.
+	up();
+	classic_up(A, 0x40);
+	S.bad_op = BH_OP_DISCONNECT;
+	S.bad_status = BH_ST_COMMAND_DISALLOWED;
+	CHECK(bh_link_disconnect(&L, 0x40, BH_ST_REMOTE_USER_TERMINATED, g_now) == 0);
+	run();
+	S.bad_op = 0;
+	g_now += BH_RETRY_NS + MS;
+	acl_in(0x2040, "late");
+	CHECK(bh_links_next(&L) <= g_now);
+	W.count = W.answered = 0;
+	tick(0);
+	CHECK(sent(BH_OP_DISCONNECT) == 1);
+	// And for becoming invisible.
+	up();
+	CHECK(bh_link_connectable(&L, true, false) == 0);
+	run();
+	S.bad_op = BH_OP_WRITE_SCAN_ENABLE;
+	S.bad_status = BH_ST_COMMAND_DISALLOWED;
+	classic_up(A, 0x40);
+	CHECK(bh_link_connectable(&L, false, false) == 0);
+	run();
+	g_now += BH_RETRY_NS + MS;
+	acl_in(0x2040, "late");
+	CHECK(bh_links_next(&L) <= g_now);
+}
+
 static void a_classic_encrypt(void)
 {
 	up();
@@ -1390,6 +1441,7 @@ int main(void)
 	a_disconnect();
 	a_disconnect_refused();
 	a_queue_full();
+	a_retry_outlives_traffic();
 	a_classic_encrypt();
 	a_short_key();
 	a_le_encrypt();

@@ -77,6 +77,7 @@ struct bh_hci {
 	uint16_t manufacturer;
 	uint8_t supported[64], features[8], le_features[8];
 	bool le, bredr, have_bdaddr;
+	bool ssp, secure_connections; // classic pairing: the controller let us switch them on
 	uint8_t bdaddr[6]; // least significant byte first, as HCI carries it
 	uint8_t class_of_device[3];
 	uint16_t acl_len, acl_pkts, le_acl_len, le_acl_pkts;

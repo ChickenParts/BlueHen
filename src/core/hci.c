@@ -252,7 +252,7 @@ int bh_hci_cmd(struct bh_hci *h, uint16_t op, const void *params, size_t len, ui
 }
 
 // ---- initialization by capability ----
-enum need { NEED_NONE, NEED_LE, NEED_BREDR, NEED_DUAL, NEED_INQUIRY_MODE };
+enum need { NEED_NONE, NEED_LE, NEED_BREDR, NEED_DUAL, NEED_INQUIRY_MODE, NEED_SSP };
 struct step {
 	uint16_t op;
 	int8_t octet, bit; // octet < 0: sent to every controller
@@ -276,7 +276,7 @@ static const struct step steps[S_COUNT] = {
 	[S_LE_HOST] = { BH_OP_WRITE_LE_HOST_SUPPORT, BH_CMD_WRITE_LE_HOST_SUPPORT, NEED_DUAL, 0 },
 	[S_INQUIRY_MODE] = { BH_OP_WRITE_INQUIRY_MODE, BH_CMD_WRITE_INQUIRY_MODE, NEED_INQUIRY_MODE, 0 },
 	[S_SSP] = { BH_OP_WRITE_SIMPLE_PAIRING_MODE, BH_CMD_WRITE_SIMPLE_PAIRING_MODE, NEED_BREDR, 0 },
-	[S_SC_HOST] = { BH_OP_WRITE_SC_HOST_SUPPORT, BH_CMD_WRITE_SC_HOST_SUPPORT, NEED_BREDR, 0 },
+	[S_SC_HOST] = { BH_OP_WRITE_SC_HOST_SUPPORT, BH_CMD_WRITE_SC_HOST_SUPPORT, NEED_SSP, 0 },
 	[S_NAME] = { BH_OP_WRITE_LOCAL_NAME, BH_CMD_WRITE_LOCAL_NAME, NEED_BREDR, 0 },
 	[S_EIR] = { BH_OP_WRITE_EXTENDED_INQUIRY, BH_CMD_WRITE_EXTENDED_INQUIRY, NEED_BREDR, 0 },
 	[S_LE_BUF] = { BH_OP_LE_READ_BUFFER_SIZE, BH_CMD_LE_READ_BUFFER_SIZE, NEED_LE, 3 },
@@ -291,6 +291,9 @@ bool bh_hci_has(const struct bh_hci *h, unsigned octet, unsigned bit)
 	return (h->supported[octet] >> bit) & 1u;
 }
 
+// Some controllers list these and refuse them: go on without.
+static bool optional(int step) { return step == S_SSP || step == S_SC_HOST || step == S_NAME || step == S_EIR; }
+
 static bool feature(const struct bh_hci *h, unsigned byte, unsigned bit) { return (h->features[byte] >> bit) & 1u; }
 
 static bool applies(const struct bh_hci *h, const struct step *s)
@@ -301,6 +304,8 @@ static bool applies(const struct bh_hci *h, const struct step *s)
 		return false;
 	bool le = s->need == NEED_LE || s->need == NEED_DUAL;
 	bool bredr = s->need == NEED_BREDR || s->need == NEED_DUAL || s->need == NEED_INQUIRY_MODE;
+	if (s->need == NEED_SSP)
+		return h->ssp;
 	if (le && BH_BOUND(BH_B_CAP_LE, !h->le))
 		return false;
 	if (bredr && BH_BOUND(BH_B_CAP_BREDR, !h->bredr))
@@ -412,7 +417,7 @@ static void init_done(struct bh_hci *h)
 static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size_t rl)
 {
 	int s = h->step;
-	if (BH_BOUND(BH_B_INIT_STATUS, status != 0) ||
+	if (BH_BOUND(BH_B_INIT_STATUS, status != 0 && !optional(s)) ||
 	    BH_BOUND(BH_B_INIT_RETLEN, steps[s].retlen != 0 && rl != steps[s].retlen)) {
 		init_failed(h);
 		return;
@@ -455,6 +460,12 @@ static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size
 	case S_LE_ACCEPT:
 		h->accept_size = ret[0];
 		break;
+	case S_SSP:
+		h->ssp = status == 0;
+		break;
+	case S_SC_HOST:
+		h->secure_connections = status == 0;
+		break;
 	}
 	while (++s < S_COUNT && !applies(h, &steps[s]))
 		;
@@ -466,7 +477,7 @@ static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size
 
 static void forget_controller(struct bh_hci *h)
 {
-	h->le = h->bredr = h->have_bdaddr = false;
+	h->le = h->bredr = h->have_bdaddr = h->ssp = h->secure_connections = false;
 	memset(h->supported, 0, sizeof h->supported);
 	memset(h->features, 0, sizeof h->features);
 	memset(h->le_features, 0, sizeof h->le_features);

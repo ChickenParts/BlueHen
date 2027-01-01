@@ -826,6 +826,10 @@ void bh_links_tick(struct bh_links *l, uint64_t now)
 	pump(l);
 }
 
+// A time already reached counts: whatever it was for is still owed. Except while retry_at
+// is set: then pump() has tried everything since, and a past time would spin the caller.
+static bool still_due(const struct bh_links *l, uint64_t at) { return !l->retry_at || at > l->now; }
+
 static void earlier(uint64_t *best, uint64_t at)
 {
 	if (at < *best)
@@ -841,13 +845,12 @@ uint64_t bh_links_next(const struct bh_links *l)
 		const struct bh_link_slot *s = &l->slots[i];
 		if (s->deadline)
 			earlier(&best, s->deadline);
-		if (s->drop == OWE_WANTED && s->not_before > l->now)
+		if (s->drop == OWE_WANTED && still_due(l, s->not_before))
 			earlier(&best, s->not_before);
 	}
-	// Times already reached would spin a caller.
-	if (l->retry_at > l->now)
+	if (l->retry_at)
 		earlier(&best, l->retry_at);
-	if (!l->scan_busy && l->scan_want != l->scan_now && l->scan_not_before > l->now)
+	if (!l->scan_busy && l->scan_want != l->scan_now && still_due(l, l->scan_not_before))
 		earlier(&best, l->scan_not_before);
 	return best;
 }
