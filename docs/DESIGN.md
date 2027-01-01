@@ -165,7 +165,7 @@ Limits (connections, channels, queue lengths, reassembly size) are compile-time 
 | Layer | Classic | Low Energy |
 |---|---|---|
 | Channels | L2CAP basic mode; retransmission mode where a profile needs it | fixed channels; credit-based channels |
-| Pairing | Secure Simple Pairing, run by the controller, decided by us | SMP: Secure Connections, and legacy when policy allows |
+| Pairing | Secure Simple Pairing, or a PIN for old devices, run by the controller, decided by us | SMP: Secure Connections, and legacy when policy allows |
 | Services | SDP, client and server | ATT/GATT, client and server |
 | Keyboards, mice, gamepads | HID | HID over GATT |
 | Music | A2DP, AVRCP (volume, buttons, track names) | LE Audio, later |
@@ -197,11 +197,11 @@ Classic pairing runs in the controller. Low Energy pairing needs P-256, AES and 
 | | Desktop default | Strict |
 |---|---|---|
 | User confirms every pairing | yes | pairing window opened by a button or an administrator |
-| Old PIN pairing | refused | refused |
+| Old PIN pairing | allowed, can be switched off | refused |
 | Low Energy Secure Connections | preferred | required |
 | Older Low Energy pairing | allowed, with a warning | per-device exception only |
 
-Refusing PIN pairing shuts out devices from before Bluetooth 2.1, including some old keyboards.
+Devices from before Bluetooth 2.1, including some old keyboards, can only pair with a PIN. It protects poorly against someone listening during pairing, so a device that can do better is never allowed to fall back to it.
 
 ### Key store
 
