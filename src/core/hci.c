@@ -3,7 +3,14 @@
 #include "bluehen/hci.h"
 #include "core/bound.h"
 #include "core/hci_wire.h"
+#include "core/secret.h"
 #include <string.h>
+
+#define NAME_MAX_HCI sizeof(((struct bh_hci *)0)->name) // Local_Name, 7.3.11
+#define EIR_LEN 240                                   // 7.3.56
+#define AD_NAME_SHORT 0x08                            // Assigned Numbers 2.3
+#define AD_NAME 0x09
+#define NO_ENTRY BH_ACL_QUEUE
 
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
@@ -36,26 +43,47 @@ static struct bh_hci_conn *conn_find(const struct bh_hci *h, uint16_t handle)
 	return NULL;
 }
 
-// Drop the queued fragments of one connection, keeping the others in order.
-static void acl_purge(struct bh_hci *h, uint16_t handle)
+// The pool a connection's data goes to: LE links have their own only when the
+// controller keeps them apart.
+static unsigned pool_of(const struct bh_hci *h, bool le) { return le && h->pool[1].pkts ? 1 : 0; }
+
+static void acl_release(struct bh_hci *h, uint16_t i)
 {
-	unsigned keep = 0;
-	for (unsigned i = 0; i < h->acl_n; i++) {
-		struct bh_hci_acl_ent *e = &h->aclq[(h->acl_head + i) % BH_ACL_QUEUE];
-		if (e->handle == handle)
-			continue;
-		if (keep != i)
-			h->aclq[(h->acl_head + keep) % BH_ACL_QUEUE] = *e;
-		keep++;
+	bh_wipe(h->aclq[i].data, h->aclq[i].len);
+	h->aclq[i].next = h->acl_free;
+	h->acl_free = i;
+	h->acl_n--;
+}
+
+// Takes the oldest queued fragment of a connection off its list.
+static uint16_t acl_take(struct bh_hci *h, struct bh_hci_conn *c)
+{
+	uint16_t i = c->qhead;
+	c->qhead = h->aclq[i].next;
+	c->qn--;
+	return i;
+}
+
+static void queue_clear(struct bh_hci *h)
+{
+	for (unsigned i = 0; i < BH_ACL_QUEUE; i++) {
+		bh_wipe(h->aclq[i].data, sizeof h->aclq[i].data);
+		h->aclq[i].next = (uint16_t)(i + 1); // the last one's is NO_ENTRY
 	}
-	h->acl_n = keep;
+	h->acl_free = 0;
+	h->acl_n = h->acl_out = 0;
+	for (unsigned p = 0; p < 2; p++)
+		h->pool[p].out = h->pool[p].last = 0;
 }
 
 static void conn_drop(struct bh_hci *h, struct bh_hci_conn *c, uint8_t reason)
 {
 	uint16_t handle = c->handle;
+	struct bh_hci_pool *pool = &h->pool[pool_of(h, c->le)];
+	pool->out -= c->outstanding < pool->out ? c->outstanding : pool->out;
 	h->acl_out -= c->outstanding < h->acl_out ? c->outstanding : h->acl_out;
-	acl_purge(h, handle);
+	while (c->qn)
+		acl_release(h, acl_take(h, c));
 	memset(c, 0, sizeof *c);
 	h->st.conn_down++;
 	if (h->io.conn)
@@ -67,7 +95,7 @@ static void conns_clear(struct bh_hci *h)
 	for (unsigned i = 0; i < BH_CONN_MAX; i++)
 		if (h->conns[i].used)
 			conn_drop(h, &h->conns[i], BH_ST_LOCAL_HOST_TERMINATED);
-	h->acl_head = h->acl_n = h->acl_out = 0;
+	queue_clear(h);
 }
 
 // ---- commands ----
@@ -75,6 +103,7 @@ static void q_remove(struct bh_hci *h, unsigned i)
 {
 	memmove(&h->q[i], &h->q[i + 1], (h->qn - i - 1) * sizeof h->q[0]);
 	h->qn--;
+	bh_wipe(h->q[h->qn].params, sizeof h->q[0].params); // it may have held a key
 }
 
 // Every command queued now ends with `status`. The caller's own hear of it; a callback
@@ -117,7 +146,9 @@ static int send_cmd(struct bh_hci *h, const struct bh_hci_cmd_ent *e)
 	p[2] = (uint8_t)(e->op >> 8);
 	p[3] = e->plen;
 	memcpy(p + 4, e->params, e->plen);
-	return h->io.send(h->io.ctx, p, 4u + e->plen);
+	int rc = h->io.send(h->io.ctx, p, 4u + e->plen);
+	bh_wipe(p, 4u + e->plen);
+	return rc;
 }
 
 static void cmd_pump(struct bh_hci *h)
@@ -145,32 +176,52 @@ static void cmd_pump(struct bh_hci *h)
 		h->st.max_inflight = flying;
 }
 
+// The next connection of this pool with data waiting, taking turns after the one
+// served last.
+static struct bh_hci_conn *next_conn(struct bh_hci *h, unsigned p)
+{
+	for (unsigned k = 1; k <= BH_CONN_MAX; k++) {
+		unsigned i = (h->pool[p].last + k) % BH_CONN_MAX;
+		struct bh_hci_conn *c = &h->conns[i];
+		if (c->used && c->qn && pool_of(h, c->le) == p) {
+			h->pool[p].last = i;
+			return c;
+		}
+	}
+	return NULL;
+}
+
 static void acl_pump(struct bh_hci *h)
 {
-	while (h->acl_n > 0 && !BH_BOUND(BH_B_ACL_CREDITS, h->acl_out >= h->pool_pkts)) {
-		struct bh_hci_acl_ent *e = &h->aclq[h->acl_head];
-		h->acl_head = (h->acl_head + 1) % BH_ACL_QUEUE;
-		h->acl_n--;
-		struct bh_hci_conn *c = conn_find(h, e->handle);
-		if (!c)
-			continue;
-		uint8_t p[5 + BH_ACL_FRAG_MAX];
-		uint16_t hf = (uint16_t)((e->handle & BH_ACL_HANDLE_MASK) | e->flags);
-		p[0] = BH_H4_ACL;
-		p[1] = (uint8_t)hf;
-		p[2] = (uint8_t)(hf >> 8);
-		p[3] = (uint8_t)e->len;
-		p[4] = (uint8_t)(e->len >> 8);
-		memcpy(p + 5, e->data, e->len);
-		if (h->io.send(h->io.ctx, p, 5u + e->len) < 0) {
-			broke(h);
-			return;
+	for (unsigned p = 0; p < 2; p++) {
+		struct bh_hci_pool *pool = &h->pool[p];
+		struct bh_hci_conn *c;
+		while (!BH_BOUND(BH_B_ACL_CREDITS, pool->out >= pool->pkts) && (c = next_conn(h, p)) != NULL) {
+			uint16_t i = acl_take(h, c);
+			struct bh_hci_acl_ent *e = &h->aclq[i];
+			uint8_t pk[5 + BH_ACL_FRAG_MAX];
+			size_t len = e->len;
+			uint16_t hf = (uint16_t)((c->handle & BH_ACL_HANDLE_MASK) | e->flags);
+			pk[0] = BH_H4_ACL;
+			pk[1] = (uint8_t)hf;
+			pk[2] = (uint8_t)(hf >> 8);
+			pk[3] = (uint8_t)len;
+			pk[4] = (uint8_t)(len >> 8);
+			memcpy(pk + 5, e->data, len);
+			acl_release(h, i);
+			int rc = h->io.send(h->io.ctx, pk, 5u + len);
+			bh_wipe(pk, 5u + len);
+			if (rc < 0) {
+				broke(h);
+				return;
+			}
+			c->outstanding++;
+			pool->out++;
+			h->acl_out++;
+			h->st.acl_sent++;
+			if (h->acl_out > h->st.max_acl_inflight)
+				h->st.max_acl_inflight = h->acl_out;
 		}
-		c->outstanding++;
-		h->acl_out++;
-		h->st.acl_sent++;
-		if (h->acl_out > h->st.max_acl_inflight)
-			h->st.max_acl_inflight = h->acl_out;
 	}
 }
 
@@ -210,7 +261,7 @@ struct step {
 };
 enum {
 	S_RESET, S_VERSION, S_COMMANDS, S_FEATURES, S_BDADDR, S_CLASS, S_BUFSIZE, S_EVMASK, S_LE_EVMASK, S_LE_HOST,
-	S_INQUIRY_MODE, S_LE_BUF, S_LE_FEAT, S_LE_ACCEPT, S_COUNT
+	S_INQUIRY_MODE, S_SSP, S_SC_HOST, S_NAME, S_EIR, S_LE_BUF, S_LE_FEAT, S_LE_ACCEPT, S_COUNT
 };
 static const struct step steps[S_COUNT] = {
 	[S_RESET] = { BH_OP_RESET, -1, 0, NEED_NONE, 0 },
@@ -224,6 +275,10 @@ static const struct step steps[S_COUNT] = {
 	[S_LE_EVMASK] = { BH_OP_LE_SET_EVENT_MASK, BH_CMD_LE_SET_EVENT_MASK, NEED_LE, 0 },
 	[S_LE_HOST] = { BH_OP_WRITE_LE_HOST_SUPPORT, BH_CMD_WRITE_LE_HOST_SUPPORT, NEED_DUAL, 0 },
 	[S_INQUIRY_MODE] = { BH_OP_WRITE_INQUIRY_MODE, BH_CMD_WRITE_INQUIRY_MODE, NEED_INQUIRY_MODE, 0 },
+	[S_SSP] = { BH_OP_WRITE_SIMPLE_PAIRING_MODE, BH_CMD_WRITE_SIMPLE_PAIRING_MODE, NEED_BREDR, 0 },
+	[S_SC_HOST] = { BH_OP_WRITE_SC_HOST_SUPPORT, BH_CMD_WRITE_SC_HOST_SUPPORT, NEED_BREDR, 0 },
+	[S_NAME] = { BH_OP_WRITE_LOCAL_NAME, BH_CMD_WRITE_LOCAL_NAME, NEED_BREDR, 0 },
+	[S_EIR] = { BH_OP_WRITE_EXTENDED_INQUIRY, BH_CMD_WRITE_EXTENDED_INQUIRY, NEED_BREDR, 0 },
 	[S_LE_BUF] = { BH_OP_LE_READ_BUFFER_SIZE, BH_CMD_LE_READ_BUFFER_SIZE, NEED_LE, 3 },
 	[S_LE_FEAT] = { BH_OP_LE_READ_LOCAL_FEATURES, BH_CMD_LE_READ_LOCAL_FEATURES, NEED_LE, 8 },
 	[S_LE_ACCEPT] = { BH_OP_LE_READ_ACCEPT_LIST_SIZE, BH_CMD_LE_READ_ACCEPT_LIST_SIZE, NEED_LE, 1 },
@@ -253,9 +308,41 @@ static bool applies(const struct bh_hci *h, const struct step *s)
 	return s->need != NEED_INQUIRY_MODE || feature(h, BH_FEAT_RSSI_INQUIRY) || feature(h, BH_FEAT_EXTENDED_INQUIRY);
 }
 
+// How much of the name fits in `max` bytes without cutting a UTF-8 character.
+static size_t name_cut(const char *name, size_t len, size_t max)
+{
+	if (!BH_BOUND(BH_B_NAME_LEN, len > max))
+		return len;
+	size_t n = max;
+	while (n && ((uint8_t)name[n] & 0xC0) == 0x80)
+		n--;
+	return n;
+}
+
+// FEC_Required, then 240 bytes holding one AD structure with the name, Vol 3 Part C 8.
+static size_t eir_params(const struct bh_hci *h, uint8_t p[1 + EIR_LEN])
+{
+	size_t n = name_cut(h->name, h->name_len, EIR_LEN - 2);
+	memset(p, 0, 1 + EIR_LEN);
+	if (n && n <= EIR_LEN - 2) {
+		p[1] = (uint8_t)(n + 1);
+		p[2] = n < h->name_len ? AD_NAME_SHORT : AD_NAME;
+		memcpy(p + 3, h->name, n);
+	}
+	return 1 + EIR_LEN;
+}
+
+void bh_hci_set_name(struct bh_hci *h, const char *name, size_t len)
+{
+	h->name_len = (unsigned)name_cut(name, len, NAME_MAX_HCI);
+	if (h->name_len > NAME_MAX_HCI) // a mutated build: stay inside
+		h->name_len = NAME_MAX_HCI;
+	memcpy(h->name, name, h->name_len);
+}
+
 static void init_issue(struct bh_hci *h, int step)
 {
-	uint8_t p[8];
+	uint8_t p[NAME_MAX_HCI];
 	size_t n = 0;
 	h->step = step;
 	switch (step) {
@@ -275,6 +362,19 @@ static void init_issue(struct bh_hci *h, int step)
 	case S_INQUIRY_MODE: // 7.3.50: 2 = extended results, 1 = results with RSSI
 		p[0] = feature(h, BH_FEAT_EXTENDED_INQUIRY) ? 2 : 1;
 		n = 1;
+		break;
+	case S_SSP:
+	case S_SC_HOST: // 7.3.59 and 7.3.92: enabled
+		p[0] = 1;
+		n = 1;
+		break;
+	case S_NAME:
+		memset(p, 0, sizeof p);
+		memcpy(p, h->name, h->name_len);
+		n = NAME_MAX_HCI;
+		break;
+	case S_EIR:
+		n = eir_params(h, p);
 		break;
 	}
 	cmd_add(h, steps[step].op, p, n, 0, true);
@@ -297,14 +397,14 @@ static void init_done(struct bh_hci *h)
 	h->step = -1;
 	h->tries = 0;
 	h->st.init_done++;
-	// Data is paced against the LE buffers when the controller has them, else the shared ones.
-	if (h->le && h->le_acl_pkts && h->le_acl_len) {
-		h->pool_len = h->le_acl_len;
-		h->pool_pkts = h->le_acl_pkts;
-	} else {
-		h->pool_len = h->acl_len;
-		h->pool_pkts = h->acl_pkts;
-	}
+	// A controller with both radios and LE buffers paces each kind of link by its own
+	// (4.1.1). One without LE buffers shares the others; one with LE only has them alone.
+	bool le_bufs = h->le && h->le_acl_pkts && h->le_acl_len;
+	bool apart = le_bufs && h->bredr;
+	h->pool[0].len = le_bufs && !apart ? h->le_acl_len : h->acl_len;
+	h->pool[0].pkts = le_bufs && !apart ? h->le_acl_pkts : h->acl_pkts;
+	h->pool[1].len = apart ? h->le_acl_len : 0;
+	h->pool[1].pkts = apart ? h->le_acl_pkts : 0;
 	set_state(h, BH_HCI_READY);
 }
 
@@ -371,7 +471,8 @@ static void forget_controller(struct bh_hci *h)
 	memset(h->features, 0, sizeof h->features);
 	memset(h->le_features, 0, sizeof h->le_features);
 	memset(h->class_of_device, 0, sizeof h->class_of_device);
-	h->acl_len = h->acl_pkts = h->le_acl_len = h->le_acl_pkts = h->pool_len = h->pool_pkts = 0;
+	h->acl_len = h->acl_pkts = h->le_acl_len = h->le_acl_pkts = 0;
+	memset(h->pool, 0, sizeof h->pool);
 	h->accept_size = 0;
 }
 
@@ -445,6 +546,7 @@ void bh_hci_init(struct bh_hci *h, const struct bh_hci_io *io)
 	memset(h, 0, sizeof *h);
 	h->io = *io;
 	h->step = -1;
+	queue_clear(h);
 }
 
 void bh_hci_link(struct bh_hci *h, bool up, uint64_t now)
@@ -550,36 +652,70 @@ static void answer(struct bh_hci *h, uint16_t op, uint8_t ncmd, bool has_status,
 	cmd_pump(h);
 }
 
-// LE Connection Complete, 7.7.65.1: subevent, status, handle (2), role, peer address type,
-// peer address (6), interval (2), latency (2), timeout (2), clock accuracy.
-static void le_conn_complete(struct bh_hci *h, const uint8_t *p, size_t n)
+// Enters a new connection. False for an event to be ignored, such as one for a handle
+// that is in use. With no room left it is not entered, but the owner of `event` hears of
+// it and can end it.
+static bool conn_add(struct bh_hci *h, uint16_t handle, bool le)
 {
-	if (BH_BOUND(BH_B_LECONN_LEN, n != 19)) {
-		h->st.bad_events++;
-		return;
-	}
-	uint8_t status = p[1];
-	uint16_t handle = (uint16_t)(get16(p + 2) & BH_ACL_HANDLE_MASK);
-	if (status != 0) {
-		if (h->io.conn)
-			h->io.conn(h->io.ctx, handle, false, status);
-		return;
-	}
+	// While it is being initialized the controller has no connections to keep.
+	if (BH_BOUND(BH_B_CONN_EARLY, h->state != BH_HCI_READY))
+		return false;
 	if (BH_BOUND(BH_B_CONN_DUP, conn_find(h, handle) != NULL)) {
 		h->st.bad_events++;
-		return;
+		return false;
 	}
 	unsigned slot = 0;
 	while (slot < BH_CONN_MAX && h->conns[slot].used)
 		slot++;
 	if (BH_BOUND(BH_B_CONN_FULL, slot >= BH_CONN_MAX)) {
 		h->st.bad_events++;
-		return;
+		return true;
 	}
-	h->conns[slot] = (struct bh_hci_conn){ .used = true, .handle = handle };
+	h->conns[slot] = (struct bh_hci_conn){ .used = true, .le = le, .handle = handle };
 	h->st.conn_up++;
 	if (h->io.conn)
 		h->io.conn(h->io.ctx, handle, true, 0);
+	return true;
+}
+
+static void conn_failed(struct bh_hci *h, uint16_t handle, uint8_t status)
+{
+	if (h->io.conn)
+		h->io.conn(h->io.ctx, handle, false, status);
+}
+
+// LE Connection Complete, 7.7.65.1: subevent, status, handle (2), role, peer address type,
+// peer address (6), interval (2), latency (2), timeout (2), clock accuracy.
+static bool le_conn_complete(struct bh_hci *h, const uint8_t *p, size_t n)
+{
+	if (BH_BOUND(BH_B_LECONN_LEN, n != 19)) {
+		h->st.bad_events++;
+		return false;
+	}
+	uint8_t status = p[1];
+	uint16_t handle = (uint16_t)(get16(p + 2) & BH_ACL_HANDLE_MASK);
+	if (status == 0)
+		return conn_add(h, handle, true);
+	conn_failed(h, handle, status);
+	return true;
+}
+
+// Connection Complete, 7.7.3: status, handle (2), address (6), link type, encryption.
+// Synchronous links (type 0) are not ACL connections.
+static bool conn_complete(struct bh_hci *h, const uint8_t *p, size_t n)
+{
+	if (BH_BOUND(BH_B_CONN_LEN, n != 11)) {
+		h->st.bad_events++;
+		return false;
+	}
+	uint8_t status = p[0];
+	uint16_t handle = (uint16_t)(get16(p + 1) & BH_ACL_HANDLE_MASK);
+	if (BH_BOUND(BH_B_CONN_TYPE, p[9] != 1))
+		return true;
+	if (status == 0)
+		return conn_add(h, handle, false);
+	conn_failed(h, handle, status);
+	return true;
 }
 
 static void rx_event(struct bh_hci *h, const uint8_t *e, size_t n) // event code, length, parameters
@@ -630,6 +766,7 @@ static void rx_event(struct bh_hci *h, const uint8_t *e, size_t n) // event code
 				cnt = c->outstanding;
 			}
 			c->outstanding -= cnt;
+			h->pool[pool_of(h, c->le)].out -= cnt;
 			h->acl_out -= cnt;
 		}
 		acl_pump(h);
@@ -644,17 +781,19 @@ static void rx_event(struct bh_hci *h, const uint8_t *e, size_t n) // event code
 			conn_drop(h, c, p[3]);
 			acl_pump(h);
 		}
-		return;
+		break; // the owner hears of it too
 	}
+	case BH_EV_CONNECTION_COMPLETE:
+		if (!conn_complete(h, p, plen))
+			return;
+		break;
 	case BH_EV_LE_META:
 		if (BH_BOUND(BH_B_LEMETA_SHORT, plen < 1)) {
 			h->st.bad_events++;
 			return;
 		}
-		if (p[0] == BH_LE_EV_CONNECTION_COMPLETE) {
-			le_conn_complete(h, p, plen);
+		if (p[0] == BH_LE_EV_CONNECTION_COMPLETE && !le_conn_complete(h, p, plen))
 			return;
-		}
 		break;
 	}
 	if (h->io.event)
@@ -746,24 +885,33 @@ int bh_hci_acl_send(struct bh_hci *h, uint16_t handle, const void *data, size_t 
 		return -BH_E_NODEV;
 	if (BH_BOUND(BH_B_ACL_ZERO, len == 0))
 		return -BH_E_INVAL;
-	if (BH_BOUND(BH_B_ACL_NOCONN, conn_find(h, handle) == NULL))
+	struct bh_hci_conn *c = conn_find(h, handle);
+	if (BH_BOUND(BH_B_ACL_NOCONN, c == NULL))
 		return -BH_E_NOENT;
-	if (BH_BOUND(BH_B_ACL_NOBUF, h->pool_pkts == 0 || h->pool_len == 0))
+	const struct bh_hci_pool *pool = &h->pool[pool_of(h, c->le)];
+	if (BH_BOUND(BH_B_ACL_NOBUF, pool->pkts == 0 || pool->len == 0))
 		return -BH_E_NOBUFS;
-	size_t frag = h->pool_len < BH_ACL_FRAG_MAX ? h->pool_len : BH_ACL_FRAG_MAX;
+	size_t frag = pool->len < BH_ACL_FRAG_MAX ? pool->len : BH_ACL_FRAG_MAX;
 	if (!frag)
 		return -BH_E_NOBUFS;
 	size_t nfrag = (len + frag - 1) / frag;
-	if (BH_BOUND(BH_B_ACL_QFULL, nfrag > BH_ACL_QUEUE - h->acl_n))
+	if (BH_BOUND(BH_B_ACL_QFULL, nfrag > BH_ACL_QUEUE - h->acl_n) ||
+	    BH_BOUND(BH_B_ACL_PER_HANDLE, nfrag > BH_ACL_PER_HANDLE - c->qn))
 		return -BH_E_AGAIN;
 	const uint8_t *d = data;
-	for (size_t i = 0; i < nfrag; i++) {
+	for (size_t i = 0; i < nfrag && h->acl_free != NO_ENTRY; i++) {
 		size_t n = len - i * frag < frag ? len - i * frag : frag;
-		struct bh_hci_acl_ent *e = &h->aclq[(h->acl_head + h->acl_n) % BH_ACL_QUEUE];
-		e->handle = handle;
+		uint16_t at = h->acl_free;
+		struct bh_hci_acl_ent *e = &h->aclq[at];
+		h->acl_free = e->next;
 		e->flags = BH_BOUND(BH_B_ACL_FRAG, i > 0) ? BH_ACL_PB_CONT : BH_ACL_PB_FIRST;
 		e->len = (uint16_t)n;
 		memcpy(e->data, d + i * frag, n);
+		if (c->qn++)
+			h->aclq[c->qtail].next = at;
+		else
+			c->qhead = at;
+		c->qtail = at;
 		h->acl_n++;
 	}
 	unsigned failed = h->st.send_failed;
@@ -771,6 +919,42 @@ int bh_hci_acl_send(struct bh_hci *h, uint16_t handle, const void *data, size_t 
 	return h->st.send_failed != failed ? -BH_E_PIPE : 0;
 }
 
-unsigned bh_hci_acl_free(const struct bh_hci *h) { return h->acl_out < h->pool_pkts ? h->pool_pkts - h->acl_out : 0; }
+unsigned bh_hci_acl_free(const struct bh_hci *h, bool le)
+{
+	const struct bh_hci_pool *pool = &h->pool[pool_of(h, le)];
+	return pool->out < pool->pkts ? pool->pkts - pool->out : 0;
+}
+
+// ---- secrets ----
+bool bh_hci_secret(const uint8_t *h4, size_t len, size_t *from, size_t *n)
+{
+	// Where the key or passkey lies, counted from the packet type byte. Commands: opcode
+	// at 1, parameters from 4. Events: code at 1, parameters from 3. Core 6.0 Vol 4 Part E.
+	static const struct {
+		uint8_t type;
+		uint16_t code;
+		uint8_t from, n;
+	} at[] = {
+		{ BH_H4_COMMAND, BH_OP_LE_ENABLE_ENCRYPTION, 16, 16 }, // 7.8.24: handle, rand, ediv, key
+		{ BH_H4_COMMAND, BH_OP_LE_LTK_REPLY, 6, 16 },          // 7.8.25: handle, key
+		{ BH_H4_COMMAND, BH_OP_LINK_KEY_REPLY, 10, 16 },       // 7.1.10: address, key
+		{ BH_H4_COMMAND, BH_OP_PIN_CODE_REPLY, 10, 17 },       // 7.1.12: address, length, PIN
+		{ BH_H4_COMMAND, BH_OP_USER_PASSKEY_REPLY, 10, 4 },    // 7.1.32: address, passkey
+		{ BH_H4_EVENT, BH_EV_LINK_KEY_NOTIFICATION, 9, 16 },   // 7.7.24: address, key, type
+		{ BH_H4_EVENT, BH_EV_USER_PASSKEY_NOTIFICATION, 9, 4 }, // 7.7.48: address, passkey
+	};
+	for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+		size_t head = at[i].type == BH_H4_COMMAND ? 3 : 2;
+		if (BH_BOUND(BH_B_SECRET_HEAD, len < head) || h4[0] != at[i].type)
+			continue;
+		uint16_t code = at[i].type == BH_H4_COMMAND ? get16(h4 + 1) : h4[1];
+		if (code != at[i].code || BH_BOUND(BH_B_SECRET_SHORT, len <= at[i].from))
+			continue;
+		*from = at[i].from;
+		*n = BH_BOUND(BH_B_SECRET_LEN, at[i].n > len - at[i].from) ? len - at[i].from : at[i].n;
+		return true;
+	}
+	return false;
+}
 unsigned bh_hci_credits(const struct bh_hci *h) { return h->credits; }
 bool bh_hci_has_conn(const struct bh_hci *h, uint16_t handle) { return conn_find(h, handle) != NULL; }

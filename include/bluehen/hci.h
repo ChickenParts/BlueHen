@@ -23,7 +23,8 @@ struct bh_hci_io {
 	void (*cmd_done)(void *ctx, uint32_t cookie, uint16_t op, int status, const uint8_t *ret, size_t len);
 	void (*event)(void *ctx, uint8_t code, const uint8_t *p, size_t len); // events the core does not consume
 	void (*state)(void *ctx, enum bh_hci_state);
-	// An LE connection came up (status 0), failed (up false, status != 0) or ended.
+	// An ACL connection came up (status 0), failed (up false, status != 0) or ended.
+	// `event` hears of connection and disconnection events too, after this.
 	void (*conn)(void *ctx, uint16_t handle, bool up, uint8_t status);
 	void (*acl_rx)(void *ctx, uint16_t handle, uint16_t flags, const uint8_t *data, size_t len);
 };
@@ -43,13 +44,21 @@ struct bh_hci_cmd_ent {
 	uint8_t params[255];
 };
 struct bh_hci_conn {
-	bool used;
+	bool used, le;
 	uint16_t handle;
 	unsigned outstanding; // ACL packets the controller still holds
+	unsigned qn;          // fragments waiting, oldest at qhead
+	uint16_t qhead, qtail;
 };
 struct bh_hci_acl_ent {
-	uint16_t handle, flags, len;
+	uint16_t flags, len, next;
 	uint8_t data[BH_ACL_FRAG_MAX];
+};
+// The controller's buffers. [0] takes BR/EDR data, or everything; [1] takes LE data
+// when the controller keeps those apart.
+struct bh_hci_pool {
+	uint16_t len, pkts;
+	unsigned out, last; // packets the controller holds; connection served last
 };
 
 // Provided by the caller; treat the members as read-only.
@@ -73,14 +82,23 @@ struct bh_hci {
 	uint16_t acl_len, acl_pkts, le_acl_len, le_acl_pkts;
 	uint8_t accept_size;
 	// ACL accounting
-	uint16_t pool_len, pool_pkts;
+	struct bh_hci_pool pool[2];
 	struct bh_hci_conn conns[BH_CONN_MAX];
-	struct bh_hci_acl_ent aclq[BH_ACL_QUEUE];
-	unsigned acl_head, acl_n, acl_out;
+	struct bh_hci_acl_ent aclq[BH_ACL_QUEUE]; // each on a connection's list or the free one
+	uint16_t acl_free;
+	unsigned acl_n, acl_out;
+	char name[248]; // Local_Name as written to the controller
+	unsigned name_len;
 	struct bh_hci_stats st;
 };
 
 void bh_hci_init(struct bh_hci *, const struct bh_hci_io *);
+// The name other devices see, cut to 248 bytes between characters. It is written to the
+// controller at the next initialization.
+void bh_hci_set_name(struct bh_hci *, const char *name, size_t len);
+// Whether an H4 packet carries a key or passkey: bytes [*from, *from + *n) of it. For
+// whoever prints or stores packets.
+bool bh_hci_secret(const uint8_t *h4, size_t len, size_t *from, size_t *n);
 void bh_hci_link(struct bh_hci *, bool up, uint64_t now);         // the transport came or went
 void bh_hci_block(struct bh_hci *, bool blocked, uint64_t now);   // rfkill, or the user turned Bluetooth off
 void bh_hci_lost(struct bh_hci *, uint64_t now);                  // packets were dropped: start again
@@ -97,6 +115,6 @@ bool bh_hci_idle(const struct bh_hci *);                              // no comm
 // ACL data, used once there are connections to the protocols above.
 // 0, -BH_E_NODEV, -BH_E_INVAL (empty), -BH_E_NOENT, -BH_E_NOBUFS, -BH_E_AGAIN (nothing queued).
 int bh_hci_acl_send(struct bh_hci *, uint16_t handle, const void *data, size_t len);
-unsigned bh_hci_acl_free(const struct bh_hci *);
+unsigned bh_hci_acl_free(const struct bh_hci *, bool le); // buffers left for that kind of link
 unsigned bh_hci_credits(const struct bh_hci *);
 bool bh_hci_has_conn(const struct bh_hci *, uint16_t handle);

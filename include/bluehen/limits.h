@@ -11,7 +11,10 @@
 #define BH_CONN_MAX 8u
 #endif
 #ifndef BH_ACL_QUEUE
-#define BH_ACL_QUEUE 32u // queued outgoing ACL fragments
+#define BH_ACL_QUEUE 64u // queued outgoing ACL fragments
+#endif
+#ifndef BH_ACL_PER_HANDLE
+#define BH_ACL_PER_HANDLE 48u // of those, at most this many for one connection
 #endif
 #ifndef BH_ACL_FRAG_MAX
 #define BH_ACL_FRAG_MAX 512u // largest ACL fragment sent
@@ -51,6 +54,40 @@
 #endif
 #ifndef BH_CLIENTS_MAX
 #define BH_CLIENTS_MAX 32u // programs the daemon tracks at once, per front end
+#endif
+
+#ifndef BH_CONNECT_TIMEOUT_NS
+#define BH_CONNECT_TIMEOUT_NS UINT64_C(20000000000) // a connection not made by then is given up
+#endif
+#ifndef BH_CANCEL_TIMEOUT_NS
+#define BH_CANCEL_TIMEOUT_NS UINT64_C(2000000000) // no completion after a cancel: reset
+#endif
+#ifndef BH_DISCONNECT_TIMEOUT_NS
+#define BH_DISCONNECT_TIMEOUT_NS UINT64_C(40000000000) // longer than any supervision timeout: reset
+#endif
+#ifndef BH_LINK_TRIES
+#define BH_LINK_TRIES 3u // refusals of a disconnect, or of becoming invisible, before a reset
+#endif
+// LE connections (Core 6.0 Vol 4 Part E 7.8.12): 60 ms scan interval and window in
+// 0.625 ms units, 30 to 50 ms connection interval in 1.25 ms units, 5 s supervision
+// timeout in 10 ms units.
+#ifndef BH_LE_CONNECT_SCAN_INTERVAL
+#define BH_LE_CONNECT_SCAN_INTERVAL 96u
+#endif
+#ifndef BH_LE_CONNECT_SCAN_WINDOW
+#define BH_LE_CONNECT_SCAN_WINDOW 96u
+#endif
+#ifndef BH_LE_INTERVAL_MIN
+#define BH_LE_INTERVAL_MIN 24u
+#endif
+#ifndef BH_LE_INTERVAL_MAX
+#define BH_LE_INTERVAL_MAX 40u
+#endif
+#ifndef BH_LE_LATENCY
+#define BH_LE_LATENCY 0u
+#endif
+#ifndef BH_LE_SUPERVISION
+#define BH_LE_SUPERVISION 500u
 #endif
 
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).

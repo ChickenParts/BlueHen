@@ -47,7 +47,7 @@ target_compile_definitions(bh_rt PRIVATE _GNU_SOURCE)
 target_link_libraries(bh_rt PUBLIC Threads::Threads)
 
 # ---- protocol code: no system calls, nothing from src/rt, src/transport or daemon ----
-set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c)
+set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c src/core/link.c)
 add_library(bh_core STATIC ${core_sources})
 
 # ---- transports ----
@@ -139,6 +139,8 @@ bh_test(test_loop_pthread SOURCES tests/test_loop.c ${rt_sources} DEFS BH_THREAD
 target_include_directories(test_loop_pthread PRIVATE ${CMAKE_BINARY_DIR}/gen)
 bh_test(test_hci SOURCES tests/test_hci.c LIBS bh_core)
 bh_mutant_test(test_hci SOURCES tests/test_hci.c)
+bh_test(test_link SOURCES tests/test_link.c LIBS bh_core)
+bh_mutant_test(test_link SOURCES tests/test_link.c)
 bh_test(test_btsim SOURCES tests/test_btsim.c LIBS bh_btsim bh_core DEFS "BTSIM_BIN=\"$<TARGET_FILE:btsim>\"")
 add_dependencies(test_btsim btsim)
 bh_mutant_test(test_btsim SOURCES tests/test_btsim.c tools/btsim/btsim.c)

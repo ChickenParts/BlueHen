@@ -532,8 +532,9 @@ static void t_core(void)
 		memcpy(copy, out.pk[i], out.n[i]);
 		bh_hci_rx(&H, copy, out.n[i], now);
 	}
-	CHECK(H.state == BH_HCI_READY && H.le && H.bredr && H.pool_pkts == BTSIM_ACL_PKTS && H.bdaddr[0] == 1);
-	CHECK(S.inquiry_mode == 2 && S.le_host == 1 && S.event_mask[5] == 0x5F && S.scan_enable == 0);
+	CHECK(H.state == BH_HCI_READY && H.le && H.bredr && H.pool[0].pkts == BTSIM_ACL_PKTS &&
+	      H.pool[1].pkts == BTSIM_ACL_PKTS && H.bdaddr[0] == 1);
+	CHECK(S.inquiry_mode == 2 && S.le_host == 1 && S.event_mask[5] == 0xDF && S.scan_enable == 0);
 }
 
 // ---- the socket server ----

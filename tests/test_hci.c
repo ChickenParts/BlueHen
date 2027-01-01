@@ -180,6 +180,10 @@ static void sc_default(void)
 	SETCAP(BH_CMD_SET_EVENT_MASK);
 	SETCAP(BH_CMD_READ_CLASS_OF_DEVICE);
 	SETCAP(BH_CMD_WRITE_INQUIRY_MODE);
+	SETCAP(BH_CMD_WRITE_SIMPLE_PAIRING_MODE);
+	SETCAP(BH_CMD_WRITE_SC_HOST_SUPPORT);
+	SETCAP(BH_CMD_WRITE_LOCAL_NAME);
+	SETCAP(BH_CMD_WRITE_EXTENDED_INQUIRY);
 	SETCAP(BH_CMD_READ_BUFFER_SIZE);
 	SETCAP(BH_CMD_READ_BD_ADDR);
 	SETCAP(BH_CMD_WRITE_LE_HOST_SUPPORT);
@@ -326,8 +330,9 @@ static int count_acl(void)
 static const uint16_t INIT_SEQ[] = {
 	BH_OP_RESET, BH_OP_READ_LOCAL_VERSION, BH_OP_READ_LOCAL_COMMANDS, BH_OP_READ_LOCAL_FEATURES, BH_OP_READ_BD_ADDR,
 	BH_OP_READ_CLASS_OF_DEVICE, BH_OP_READ_BUFFER_SIZE, BH_OP_SET_EVENT_MASK, BH_OP_LE_SET_EVENT_MASK,
-	BH_OP_WRITE_LE_HOST_SUPPORT, BH_OP_WRITE_INQUIRY_MODE, BH_OP_LE_READ_BUFFER_SIZE, BH_OP_LE_READ_LOCAL_FEATURES,
-	BH_OP_LE_READ_ACCEPT_LIST_SIZE,
+	BH_OP_WRITE_LE_HOST_SUPPORT, BH_OP_WRITE_INQUIRY_MODE, BH_OP_WRITE_SIMPLE_PAIRING_MODE,
+	BH_OP_WRITE_SC_HOST_SUPPORT, BH_OP_WRITE_LOCAL_NAME, BH_OP_WRITE_EXTENDED_INQUIRY, BH_OP_LE_READ_BUFFER_SIZE,
+	BH_OP_LE_READ_LOCAL_FEATURES, BH_OP_LE_READ_ACCEPT_LIST_SIZE,
 };
 #define N_INIT ((int)(sizeof INIT_SEQ / sizeof INIT_SEQ[0]))
 
@@ -342,9 +347,10 @@ static void a_init_capability(void)
 	CHECK(B.hci_version == 13 && B.lmp_version == 13 && B.manufacturer == 0xFFFF && B.le && B.bredr);
 	CHECK(B.have_bdaddr && B.bdaddr[0] == 1 && B.bdaddr[5] == 6 && B.class_of_device[0] == 4 && B.class_of_device[1] == 1);
 	CHECK(B.acl_len == 251 && B.acl_pkts == 8 && B.le_acl_len == 200 && B.le_acl_pkts == 4 && B.accept_size == 8);
-	CHECK(B.pool_len == 200 && B.pool_pkts == 4); // LE buffers when the controller has them
+	CHECK(B.pool[0].len == 251 && B.pool[0].pkts == 8 && B.pool[1].len == 200 && B.pool[1].pkts == 4);
 	CHECK(memcmp(B.supported, S.cmds, 64) == 0 && B.le_features[0] == 1);
-	CHECK(bh_hci_credits(&B) == 1 && bh_hci_acl_free(&B) == 4);
+	CHECK(bh_hci_credits(&B) == 1 && bh_hci_acl_free(&B, true) == 4);
+	CHECK(bh_hci_acl_free(&B, false) == 8);
 	CHECK(B.st.max_inflight == 1); // one command at a time during initialization
 	CHECK(bh_hci_idle(&B) && bh_hci_next(&B) == UINT64_MAX);
 	CHECK(bh_hci_has(&B, 0, 0) && bh_hci_has(&B, BH_CMD_READ_BD_ADDR) && !bh_hci_has(&B, 63, 7));
@@ -356,6 +362,8 @@ static void a_init_capability(void)
 		{ 5, 6, BH_OP_SET_EVENT_MASK }, { 25, 0, BH_OP_LE_SET_EVENT_MASK }, { 24, 6, BH_OP_WRITE_LE_HOST_SUPPORT },
 		{ 12, 7, BH_OP_WRITE_INQUIRY_MODE }, { 25, 1, BH_OP_LE_READ_BUFFER_SIZE },
 		{ 25, 2, BH_OP_LE_READ_LOCAL_FEATURES }, { 26, 6, BH_OP_LE_READ_ACCEPT_LIST_SIZE },
+		{ 17, 6, BH_OP_WRITE_SIMPLE_PAIRING_MODE }, { 32, 3, BH_OP_WRITE_SC_HOST_SUPPORT },
+		{ 7, 0, BH_OP_WRITE_LOCAL_NAME }, { 17, 1, BH_OP_WRITE_EXTENDED_INQUIRY },
 	};
 	for (size_t i = 0; i < sizeof drop / sizeof drop[0]; i++) {
 		sc_default();
@@ -368,25 +376,28 @@ static void a_init_capability(void)
 	memset(S.feat, 0, 8);
 	SETFEAT(BH_FEAT_RSSI_INQUIRY);
 	ready_up();
-	CHECK(B.state == BH_HCI_READY && !B.le && B.bredr && count_cmds() == 9); // inquiry mode included
+	CHECK(B.state == BH_HCI_READY && !B.le && B.bredr && count_cmds() == 13); // inquiry mode and classic set-up included
 	CHECK(!sent_op(BH_OP_LE_READ_BUFFER_SIZE) && !sent_op(BH_OP_LE_SET_EVENT_MASK) && !sent_op(BH_OP_WRITE_LE_HOST_SUPPORT));
-	CHECK(B.pool_len == 251 && B.pool_pkts == 8);
+	CHECK(B.pool[0].len == 251 && B.pool[0].pkts == 8 && B.pool[1].pkts == 0);
 	// LE only: nothing of BR/EDR is set up
 	sc_default();
 	SETFEAT(BH_FEAT_NO_BREDR);
 	ready_up();
 	CHECK(B.state == BH_HCI_READY && B.le && !B.bredr);
 	CHECK(!sent_op(BH_OP_WRITE_LE_HOST_SUPPORT) && !sent_op(BH_OP_WRITE_INQUIRY_MODE) && !sent_op(BH_OP_READ_CLASS_OF_DEVICE));
+	CHECK(!sent_op(BH_OP_WRITE_SIMPLE_PAIRING_MODE) && !sent_op(BH_OP_WRITE_SC_HOST_SUPPORT) &&
+	      !sent_op(BH_OP_WRITE_LOCAL_NAME) && !sent_op(BH_OP_WRITE_EXTENDED_INQUIRY));
+	CHECK(B.pool[0].len == 200 && B.pool[0].pkts == 4 && B.pool[1].pkts == 0); // one kind of link, one pool
 	// the controller reports no LE buffers: fall back to the BR/EDR ones
 	sc_default();
 	S.le_pkts = 0;
 	ready_up();
-	CHECK(B.state == BH_HCI_READY && B.pool_len == 251 && B.pool_pkts == 8);
+	CHECK(B.state == BH_HCI_READY && B.pool[0].len == 251 && B.pool[0].pkts == 8 && B.pool[1].pkts == 0);
 	// nothing but the mandatory commands
 	sc_default();
 	memset(S.cmds, 0, 64);
 	ready_up();
-	CHECK(B.state == BH_HCI_READY && count_cmds() == 4 && B.pool_pkts == 0);
+	CHECK(B.state == BH_HCI_READY && count_cmds() == 4 && B.pool[0].pkts == 0 && B.pool[1].pkts == 0);
 	CHECK(bh_hci_acl_send(&B, 0x40, "x", 1) == -BH_E_NOENT);
 
 	// the inquiry mode follows the features
@@ -454,7 +465,7 @@ static void a_start_values(void)
 	uint64_t mask = 0;
 	for (int i = 7; m && i >= 0; i--)
 		mask = mask << 8 | m[i];
-	CHECK(mask == UINT64_C(0x20005FFFFFFFFFFF)); // bit 46, Extended Inquiry Result, is off by default
+	CHECK(mask == UINT64_C(0x342FDFFFFFFFFFFF)); // 46 to 51, 53, 58, 60 and 61 are off by default
 	const uint8_t *lm = params_of(BH_OP_LE_SET_EVENT_MASK);
 	CHECK(lm && lm[0] == 0x1F && lm[1] == 0 && lm[7] == 0);
 	const uint8_t *h = params_of(BH_OP_WRITE_LE_HOST_SUPPORT); // sent when the controller has LE and BR/EDR
@@ -644,7 +655,7 @@ static void a_acl(void)
 	S.le_pkts = 2;
 	S.le_len = 100;
 	ready_up();
-	CHECK(B.state == BH_HCI_READY && bh_hci_acl_free(&B) == 2);
+	CHECK(B.state == BH_HCI_READY && bh_hci_acl_free(&B, true) == 2);
 	CHECK(bh_hci_acl_send(&B, 0x40, "x", 1) == -BH_E_NOENT);
 	le_conn_ev(0, 0x0040, 19);
 	CHECK(bh_hci_has_conn(&B, 0x40) && n_cev == 1 && cev[0].up && cev[0].handle == 0x40);
@@ -657,7 +668,7 @@ static void a_acl(void)
 	int a0 = count_acl();
 	for (int i = 0; i < 5; i++)
 		CHECK(bh_hci_acl_send(&B, 0x40, d, 100) == 0);
-	CHECK(count_acl() == a0 + 2 && bh_hci_acl_free(&B) == 0 && B.st.max_acl_inflight == 2);
+	CHECK(count_acl() == a0 + 2 && bh_hci_acl_free(&B, true) == 0 && B.st.max_acl_inflight == 2);
 	int ai = -1;
 	for (int i = 0; i < W.count; i++)
 		if (W.pk[i][0] == BH_H4_ACL) {
@@ -669,9 +680,9 @@ static void a_acl(void)
 	nocp1(0x40, 1);
 	CHECK(count_acl() == a0 + 3);
 	nocp1(0x40, 5); // more than outstanding: the excess is ignored
-	CHECK(B.st.nocp_excess == 1 && count_acl() == a0 + 5 && bh_hci_acl_free(&B) == 0);
+	CHECK(B.st.nocp_excess == 1 && count_acl() == a0 + 5 && bh_hci_acl_free(&B, true) == 0);
 	nocp1(0x40, 2);
-	CHECK(bh_hci_acl_free(&B) == 2);
+	CHECK(bh_hci_acl_free(&B, true) == 2);
 	nocp1(0x99, 1);
 	CHECK(B.st.nocp_unknown == 1);
 	unsigned be = B.st.bad_events;
@@ -707,11 +718,11 @@ static void a_acl(void)
 	// interleaved, Handle[0] Count[0] Handle[1] Count[1] (7.7.19 calls them pairs).
 	le_conn_ev(0, 0x0044, 19);
 	CHECK(bh_hci_acl_send(&B, 0x44, "ab", 2) == 0 && bh_hci_acl_send(&B, 0x44, "cd", 2) == 0);
-	CHECK(bh_hci_acl_free(&B) == 8 - 5); // 3 in flight on 0x41, 2 on 0x44
+	CHECK(bh_hci_acl_free(&B, true) == 8 - 5); // 3 in flight on 0x41, 2 on 0x44
 	unsigned ex = B.st.nocp_excess, unk = B.st.nocp_unknown, bad = B.st.bad_events;
 	const uint8_t two[9] = { 2, 0x41, 0x00, 3, 0, 0x44, 0x00, 2, 0 };
 	evt(BH_EV_NUM_COMPLETED_PACKETS, two, 9);
-	CHECK(B.st.nocp_excess == ex && B.st.nocp_unknown == unk && B.st.bad_events == bad && bh_hci_acl_free(&B) == 8);
+	CHECK(B.st.nocp_excess == ex && B.st.nocp_unknown == unk && B.st.bad_events == bad && bh_hci_acl_free(&B, true) == 8);
 	// the queue is bounded, and nothing is queued on refusal
 	sc_default();
 	S.le_pkts = 1;
@@ -719,15 +730,20 @@ static void a_acl(void)
 	ready_up();
 	le_conn_ev(0, 0x0042, 19);
 	le_conn_ev(0, 0x0045, 19);
-	static uint8_t huge[BH_ACL_QUEUE * 10 + 1];
+	static uint8_t huge[BH_ACL_PER_HANDLE * 10 + 1];
 	memset(huge, 7, sizeof huge);
 	CHECK(bh_hci_acl_send(&B, 0x42, huge, sizeof huge) == -BH_E_AGAIN && B.acl_n == 0);
-	CHECK(bh_hci_acl_send(&B, 0x42, huge, (BH_ACL_QUEUE - 1) * 10) == 0 && B.acl_n == BH_ACL_QUEUE - 2);
-	CHECK(bh_hci_acl_send(&B, 0x45, "z", 1) == 0 && B.acl_n == BH_ACL_QUEUE - 1);
+	// one connection can not fill the queue
+	CHECK(bh_hci_acl_send(&B, 0x42, huge, (BH_ACL_PER_HANDLE - 1) * 10) == 0 && B.acl_n == BH_ACL_PER_HANDLE - 2);
+	CHECK(bh_hci_acl_send(&B, 0x42, huge, 20) == 0 && B.acl_n == BH_ACL_PER_HANDLE);
+	CHECK(bh_hci_acl_send(&B, 0x42, huge, 1) == -BH_E_AGAIN && B.acl_n == BH_ACL_PER_HANDLE);
+	// and all of them together not beyond its end
+	CHECK(bh_hci_acl_send(&B, 0x45, huge, (BH_ACL_QUEUE - BH_ACL_PER_HANDLE + 1) * 10) == -BH_E_AGAIN);
+	CHECK(bh_hci_acl_send(&B, 0x45, "z", 1) == 0 && B.acl_n == BH_ACL_PER_HANDLE + 1);
 	// disconnect: its credits return, its queued fragments go, the others stay
 	disc_ev(0, 0x0042, 0x13);
 	CHECK(!bh_hci_has_conn(&B, 0x42) && B.acl_n == 0 && cev[n_cev - 1].up == false && cev[n_cev - 1].status == 0x13);
-	CHECK(bh_hci_acl_free(&B) == 0); // the fragment for 0x45 went out on the freed buffer
+	CHECK(bh_hci_acl_free(&B, true) == 0); // the fragment for 0x45 went out on the freed buffer
 	CHECK(W.pk[W.count - 1][1] == 0x45 && W.pk[W.count - 1][5] == 'z');
 	disc_ev(0, 0x0042, 0x13); // already gone
 	le_conn_ev(0, 0x0043, 19);
@@ -779,6 +795,250 @@ static void a_acl(void)
 	CHECK(B.st.acl_bad == 4);
 	acl_in(0x2051, NULL, 0); // an empty fragment is legal
 	CHECK(n_arx == 2 && arx[1].len == 0);
+}
+
+static void classic_conn_ev(uint8_t status, uint16_t handle, uint8_t type, size_t plen)
+{
+	uint8_t p[16] = { status, (uint8_t)handle, (uint8_t)(handle >> 8), 1, 2, 3, 4, 5, 6, type, 0 };
+	evt(BH_EV_CONNECTION_COMPLETE, p, plen);
+}
+static uint16_t acl_handle(int i) { return (uint16_t)((W.pk[i][1] | W.pk[i][2] << 8) & 0x0FFF); }
+static int acl_to(uint16_t handle, int from)
+{
+	int n = 0;
+	for (int i = from; i < W.count; i++)
+		n += W.pk[i][0] == BH_H4_ACL && acl_handle(i) == handle;
+	return n;
+}
+
+// The controller is done with the oldest packet it was sent and not yet done with.
+static int completed;
+static bool complete_oldest(void)
+{
+	int n = 0;
+	for (int i = 0; i < W.count; i++) {
+		if (W.pk[i][0] == BH_H4_ACL && n++ == completed) {
+			completed++;
+			nocp1(acl_handle(i), 1);
+			return true;
+		}
+	}
+	return false;
+}
+
+static void a_classic_conn(void)
+{
+	sc_default();
+	ready_up();
+	n_cev = n_evs = 0;
+	classic_conn_ev(0, 0x0021, 1, 11);
+	CHECK(bh_hci_has_conn(&B, 0x21) && n_cev == 1 && cev[0].up && B.st.conn_up == 1);
+	CHECK(n_evs == 1 && evs[0].code == BH_EV_CONNECTION_COMPLETE && evs[0].len == 11); // and passed on
+	classic_conn_ev(0, 0x0021, 1, 11); // the same handle again
+	le_conn_ev(0, 0x0021, 19);         // or for the other radio
+	CHECK(B.st.bad_events == 2 && B.st.conn_up == 1 && n_evs == 1);
+	classic_conn_ev(0, 0x0022, 1, 10);
+	classic_conn_ev(0, 0x0022, 1, 12);
+	CHECK(B.st.bad_events == 4 && !bh_hci_has_conn(&B, 0x22) && n_evs == 1);
+	classic_conn_ev(0, 0x0023, 0, 11); // SCO: not an ACL connection
+	CHECK(!bh_hci_has_conn(&B, 0x23) && n_evs == 2);
+	classic_conn_ev(0x04, 0x0024, 1, 11);
+	CHECK(!bh_hci_has_conn(&B, 0x24) && n_evs == 3 && n_cev == 2 && !cev[1].up && cev[1].status == 0x04);
+	disc_ev(0, 0x0021, 0x13);
+	CHECK(!bh_hci_has_conn(&B, 0x21) && n_evs == 4 && evs[3].code == BH_EV_DISCONNECTION_COMPLETE);
+	le_conn_ev(0, 0x0025, 19);
+	CHECK(n_evs == 5 && evs[4].code == BH_EV_LE_META && evs[4].len == 19);
+	for (unsigned i = 0; i < BH_CONN_MAX; i++)
+		classic_conn_ev(0, (uint16_t)(0x50 + i), 1, 11);
+	// no room: passed on anyway, so that the owner can end it
+	CHECK(!bh_hci_has_conn(&B, (uint16_t)(0x50 + BH_CONN_MAX - 1)) && n_evs == 5 + (int)BH_CONN_MAX);
+}
+
+// Before the reset's answer, a connection reported is one the reset is about to end.
+static void a_early_conn(void)
+{
+	sc_default();
+	resetA();
+	bh_hci_link(&B, true, g_now);
+	n_evs = n_cev = 0;
+	le_conn_ev(0, 0x40, 19);
+	classic_conn_ev(0, 0x41, 1, 11);
+	CHECK(B.state == BH_HCI_INIT && !bh_hci_has_conn(&B, 0x40) && !bh_hci_has_conn(&B, 0x41) && n_cev == 0 &&
+	      n_evs == 0);
+	sc_run();
+	le_conn_ev(0, 0x40, 19);
+	CHECK(bh_hci_has_conn(&B, 0x40));
+}
+
+static void a_pools(void)
+{
+	sc_default();
+	S.acl_pkts = 3;
+	S.le_pkts = 2;
+	ready_up();
+	classic_conn_ev(0, 0x40, 1, 11);
+	le_conn_ev(0, 0x41, 19);
+	int from = W.count;
+	uint8_t d[10] = { 0 };
+	for (int i = 0; i < 10; i++)
+		CHECK(bh_hci_acl_send(&B, 0x40, d, 10) == 0);
+	CHECK(acl_to(0x40, from) == 3 && bh_hci_acl_free(&B, false) == 0 && bh_hci_acl_free(&B, true) == 2);
+	for (int i = 0; i < 5; i++)
+		CHECK(bh_hci_acl_send(&B, 0x41, d, 10) == 0);
+	CHECK(acl_to(0x41, from) == 2 && bh_hci_acl_free(&B, true) == 0); // LE data flows beside it
+	nocp1(0x41, 1);
+	CHECK(acl_to(0x41, from) == 3 && acl_to(0x40, from) == 3); // an LE buffer is no use to classic
+	nocp1(0x40, 1);
+	CHECK(acl_to(0x40, from) == 4 && acl_to(0x41, from) == 3);
+	nocp1(0x41, 200); // more than it holds: only its own come back
+	CHECK(B.st.nocp_excess == 1 && acl_to(0x40, from) == 4 && acl_to(0x41, from) == 5);
+	CHECK(B.pool[0].out == 3 && B.pool[1].out == 2);
+	disc_ev(0, 0x40, 0x13);
+	CHECK(bh_hci_acl_free(&B, false) == 3 && B.pool[1].out == 2 && B.acl_n == 0);
+
+	// one pool for both
+	sc_default();
+	S.acl_pkts = 3;
+	S.le_pkts = 0;
+	ready_up();
+	classic_conn_ev(0, 0x40, 1, 11);
+	le_conn_ev(0, 0x41, 19);
+	from = W.count;
+	for (int i = 0; i < 2; i++)
+		CHECK(bh_hci_acl_send(&B, 0x40, d, 10) == 0 && bh_hci_acl_send(&B, 0x41, d, 10) == 0);
+	CHECK(acl_to(0x40, from) + acl_to(0x41, from) == 3 && bh_hci_acl_free(&B, false) == 0 &&
+	      bh_hci_acl_free(&B, true) == 0);
+	nocp1(0x40, 1);
+	CHECK(acl_to(0x40, from) + acl_to(0x41, from) == 4);
+}
+
+static void a_fair(void)
+{
+	sc_default();
+	S.le_pkts = 4;
+	S.le_len = 10;
+	ready_up();
+	le_conn_ev(0, 0x40, 19);
+	le_conn_ev(0, 0x41, 19);
+	le_conn_ev(0, 0x42, 19);
+	static uint8_t big[34 * 10];
+	for (int i = 0; i < 34 * 10; i++)
+		big[i] = (uint8_t)(i / 10);
+	int from = W.count;
+	CHECK(bh_hci_acl_send(&B, 0x40, big, sizeof big) == 0 && B.acl_n == 30);
+	CHECK(bh_hci_acl_send(&B, 0x41, "mouse", 5) == 0);
+	completed = 0;
+	complete_oldest();
+	complete_oldest();
+	CHECK(acl_to(0x41, from) == 1); // within two completions
+	CHECK(bh_hci_acl_send(&B, 0x41, big, 30) == 0 && bh_hci_acl_send(&B, 0x42, big, 30) == 0);
+	int mark = W.count;
+	for (int i = 0; i < 6; i++) // the buffers that come back are shared out in turn
+		complete_oldest();
+	CHECK(acl_to(0x40, mark) == 2 && acl_to(0x41, mark) == 2 && acl_to(0x42, mark) == 2);
+	while (complete_oldest())
+		;
+	// each connection's fragments kept their order
+	int next = 0;
+	for (int i = from; i < W.count; i++)
+		if (W.pk[i][0] == BH_H4_ACL && acl_handle(i) == 0x40)
+			CHECK(W.pk[i][5] == next++);
+	CHECK(next == 34 && B.acl_n == 0);
+}
+
+static void a_name(void)
+{
+	sc_default();
+	ready_up();
+	const uint8_t *n = params_of(BH_OP_WRITE_LOCAL_NAME), *e = params_of(BH_OP_WRITE_EXTENDED_INQUIRY);
+	CHECK(params_of(BH_OP_WRITE_SIMPLE_PAIRING_MODE)[0] == 1 && params_of(BH_OP_WRITE_SC_HOST_SUPPORT)[0] == 1);
+	CHECK(n && n[0] == 0 && n[-1] == 248);
+	CHECK(e && e[-1] == 241 && e[0] == 0 && e[1] == 0); // no name: nothing in the response
+	static char name[300];
+	static const struct { size_t len, local, eir; uint8_t type; } t[] = {
+		{ 7, 7, 7, 0x09 }, { 238, 238, 238, 0x09 }, { 239, 239, 238, 0x08 }, { 248, 248, 238, 0x08 },
+		{ 249, 248, 238, 0x08 }, { 300, 248, 238, 0x08 },
+	};
+	for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+		memset(name, 'n', sizeof name);
+		sc_default();
+		resetA();
+		bh_hci_set_name(&B, name, t[i].len);
+		bh_hci_link(&B, true, g_now);
+		sc_run();
+		n = params_of(BH_OP_WRITE_LOCAL_NAME);
+		e = params_of(BH_OP_WRITE_EXTENDED_INQUIRY);
+		CHECK(B.state == BH_HCI_READY && B.name_len == t[i].local);
+		CHECK(n && n[t[i].local - 1] == 'n' && (t[i].local == 248 || n[t[i].local] == 0));
+		CHECK(e && e[0] == 0 && e[1] == t[i].eir + 1 && e[2] == t[i].type && e[3 + t[i].eir - 1] == 'n');
+		CHECK(e && (t[i].eir + 3 >= 241 || e[3 + t[i].eir] == 0));
+	}
+	// cut between characters, never inside one: U+20AC is three bytes
+	for (size_t i = 0; i + 3 <= sizeof name; i += 3)
+		memcpy(name + i, "\xE2\x82\xAC", 3);
+	sc_default();
+	resetA();
+	bh_hci_set_name(&B, name, 300);
+	bh_hci_link(&B, true, g_now);
+	sc_run();
+	e = params_of(BH_OP_WRITE_EXTENDED_INQUIRY);
+	CHECK(B.name_len == 246 && e && e[1] == 238 && e[2] == 0x08);
+	memmove(name + 1, name, sizeof name - 1); // now a character straddles byte 248 and 238
+	name[0] = 'x';
+	resetA();
+	bh_hci_set_name(&B, name, 300);
+	bh_hci_link(&B, true, g_now);
+	sc_default();
+	sc_run();
+	e = params_of(BH_OP_WRITE_EXTENDED_INQUIRY);
+	CHECK(B.name_len == 247 && e && e[1] == 239 && e[3 + 237] == 0xAC);
+}
+
+static void a_secrets(void)
+{
+	static const struct { uint8_t h4[3]; size_t len, from, n; } t[] = {
+		{ { 0x01, 0x19, 0x20 }, 32, 16, 16 }, // LE_Enable_Encryption: the key
+		{ { 0x01, 0x1A, 0x20 }, 22, 6, 16 },  // LE_Long_Term_Key_Request_Reply
+		{ { 0x01, 0x0B, 0x04 }, 26, 10, 16 }, // Link_Key_Request_Reply
+		{ { 0x01, 0x0D, 0x04 }, 27, 10, 17 }, // PIN_Code_Request_Reply: length and code
+		{ { 0x01, 0x2E, 0x04 }, 14, 10, 4 },  // User_Passkey_Request_Reply
+		{ { 0x04, 0x18, 23 }, 26, 9, 16 },    // Link Key Notification
+		{ { 0x04, 0x3B, 10 }, 13, 9, 4 },     // User Passkey Notification
+	};
+	size_t from, n;
+	for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+		uint8_t p[40] = { 0 };
+		memcpy(p, t[i].h4, 3);
+		from = n = 0;
+		CHECK(bh_hci_secret(p, t[i].len, &from, &n) && from == t[i].from && n == t[i].n);
+		// cut short, it still names only bytes that are there
+		for (size_t len = 0; len < t[i].len; len++) {
+			uint8_t *e = malloc(len ? len : 1);
+			memcpy(e, p, len);
+			if (bh_hci_secret(e, len, &from, &n))
+				CHECK(from < len && from + n <= len);
+			else
+				CHECK(len <= t[i].from);
+			free(e);
+		}
+	}
+	CHECK(!bh_hci_secret((const uint8_t[]){ 0x01, 0x03, 0x0C, 0 }, 4, &from, &n));
+	CHECK(!bh_hci_secret((const uint8_t[]){ 0x04, 0x0E, 4, 1, 0, 0, 0 }, 7, &from, &n));
+	uint8_t acl[40] = { 0x02, 0x19, 0x20 };
+	CHECK(!bh_hci_secret(acl, sizeof acl, &from, &n));
+	// data does not stay behind in the send queue
+	sc_default();
+	S.le_pkts = 1;
+	ready_up();
+	le_conn_ev(0, 0x40, 19);
+	static const char word[] = "a-long-term-key!";
+	CHECK(bh_hci_acl_send(&B, 0x40, word, 16) == 0 && bh_hci_acl_send(&B, 0x40, word, 16) == 0);
+	nocp1(0x40, 1);
+	CHECK(bh_hci_acl_send(&B, 0x40, word, 16) == 0);
+	disc_ev(0, 0x40, 0x13); // the third was still queued
+	const uint8_t *m = (const uint8_t *)&B;
+	for (size_t i = 0; i + 16 <= sizeof B; i++)
+		CHECK(memcmp(m + i, word, 16) != 0);
 }
 
 static void a_power(void)
@@ -921,6 +1181,12 @@ int main(void)
 	a_send_failure();
 	a_reentry();
 	a_acl();
+	a_classic_conn();
+	a_early_conn();
+	a_pools();
+	a_fair();
+	a_name();
+	a_secrets();
 	a_power();
 	a_events();
 	return check_done();
