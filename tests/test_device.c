@@ -240,6 +240,7 @@ struct peer {
 	enum bh_io_cap cap;
 	uint16_t handle;
 	int n_up, n_down, n_ask, n_done, n_channel_open, n_channel_refused;
+	int deaf_after; // not 0: of what comes by LE it hears one packet less than this, and then nothing
 	enum bh_pair_result result;
 	uint32_t shown; // the number we were shown, for the other side to type
 	// Not 0: when it pairs it also gives an identity, with an IRK of this byte; 1: of zeroes.
@@ -452,6 +453,8 @@ static void pl_ltk(void *ctx, const struct bh_link *l, const uint8_t rand[8], ui
 static void pl_acl(void *ctx, const struct bh_link *l, bool first, const uint8_t *d, size_t n)
 {
 	struct peer *p = ctx;
+	if (l->kind == BH_LE && p->deaf_after && (p->deaf_after == 1 || !--p->deaf_after))
+		return;
 	bh_l2cap_acl(&p->l2cap, l->handle, first, d, n, now);
 }
 
@@ -1070,6 +1073,100 @@ static void t_saved_first(void)
 	A->hold_disk = false;
 	run(100 * MS);
 	CHECK(ok(&r) && dev(A, C1->addr).bonded && again.n == 0);
+}
+
+// The controller goes while a bond is being written, and another one comes in its place:
+// the request is answered all the same, and the new controller can be paired with.
+static void t_swapped_while_saving(bool removing)
+{
+	world(true);
+	discover(A);
+	A->hold_disk = true;
+	struct res r = { 0 }, gone = { 0 };
+	CHECK(pair_start(A, C1->addr, &r) == 0);
+	run(30 * SEC);
+	CHECK(r.n == 0 && bh_service_saving(A->s) == 1);
+	A->unplugged = true;
+	A->port->cb.gone(A->port->cb.ctx);
+	run(SEC);
+	struct bh_device d = { 0 };
+	memcpy(d.addr, C1->addr, 6);
+	if (removing) // it waits for the bond
+		CHECK(bh_dev_remove(A->s, &d, on_res, &gone) == 0);
+	A->cfg.addr[0] ^= 0x0F;
+	A->sim.cfg.addr[0] = A->cfg.addr[0];
+	A->unplugged = false;
+	UNTIL(A->present, 10 * SEC);
+	run(SEC);
+	A->hold_disk = false;
+	run(SEC);
+	CHECK(is(&r, -ENODEV));
+	CHECK(!removing || is(&gone, -ENODEV));
+	CHECK(!dev(A, C1->addr).bonded); // the bond is the other controller's
+	discover_end(A);
+	discover(A);
+	pair_ok(A, C1->addr);
+	discover_end(A);
+}
+
+// What the user set holds although the disk did not take it, also when the controller
+// was away in between.
+static void t_set_outlives_reset(int how)
+{
+	bonded_world();
+	struct bh_device d = dev(A, C1->addr);
+	struct res r = { 0 };
+	disk_full = how == 0;      // it is never written
+	A->hold_disk = how == 1; // or not yet
+	CHECK(bh_dev_set(A->s, &d, "Mine", -1, 1, on_res, &r) == 0);
+	run(SEC);
+	CHECK(how ? r.n == 0 : is(&r, -ENOSPC));
+	CHECK(info(A, C1->addr).blocked);
+	A->port->cb.lost(A->port->cb.ctx); // reset
+	run(5 * SEC);
+	A->hold_disk = false;
+	run(SEC);
+	CHECK(dev(A, C1->addr).bonded && info(A, C1->addr).blocked && !strcmp(info(A, C1->addr).alias, "Mine"));
+	CHECK(how ? ok(&r) : is(&r, -ENOSPC));
+}
+
+// A device of both radios is paired by LE, and then by classic while its LE services are
+// still being read. What that reading finds must not put the record without the link key
+// back on the disk.
+static void t_browse_while_saving(void)
+{
+	world(true);
+	struct peer *p = new_peer(true, 0x55);
+	run(200 * MS);
+	p->adv_random = false;
+	memcpy(p->adv_addr, p->cfg.addr, 6);
+	memcpy(p->addr, p->cfg.addr, 6);
+	peer_ready(p);
+	discover(A);
+	CHECK(!dev(A, p->addr).classic);
+	struct res r = { 0 }, c = { 0 };
+	CHECK(pair_start(A, p->addr, &r) == 0);
+	UNTIL(r.n, 60 * SEC);
+	CHECK(ok(&r));
+	uint64_t since = now;
+	p->deaf_after = 5; // some services are read, and the rest is waited for
+	CHECK(bh_link_connectable(&p->links, true, true) == 0);
+	UNTIL(dev(A, p->addr).classic, 20 * SEC);
+	CHECK(dev(A, p->addr).classic);
+	CHECK(pair_start(A, p->addr, &c) == 0);
+	A->hold_disk = true;
+	UNTIL(bh_service_saving(A->s), 20 * SEC);
+	CHECK(bh_service_saving(A->s) == 1 && now - since < BH_ATT_TIMEOUT_NS);
+	run(since + BH_ATT_TIMEOUT_NS + 5 * SEC - now);
+	CHECK(dev(A, p->addr).n_uuids > 0); // what it had read by then
+	peer_off(p);			    // no other reading comes after it
+	run(30 * SEC);
+	A->hold_disk = false;
+	run(5 * SEC);
+	CHECK(ok(&c));
+	struct bh_record rec;
+	CHECK(on_disk(A, p->addr, false, &rec) && rec.bond.has_ltk && rec.bond.has_link_key);
+	discover_end(A);
 }
 
 static void t_store_fails(bool le)
@@ -2848,6 +2945,11 @@ int main(int argc, char **argv)
 			T(t_power_off_pairing(le, how));
 	}
 	T(t_saved_first());
+	T(t_swapped_while_saving(false));
+	T(t_swapped_while_saving(true));
+	T(t_set_outlives_reset(0));
+	T(t_set_outlives_reset(1));
+	T(t_browse_while_saving());
 	T(t_goodbye());
 	T(t_forgot_calls());
 	T(t_calls_end(true));

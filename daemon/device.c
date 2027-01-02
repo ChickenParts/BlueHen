@@ -754,10 +754,14 @@ static void browsed(void *arg, int err, const struct bh_services *found)
 		r->appearance = found->appearance;
 		news = true;
 	}
-	if (news) {
-		publish(m, d);
+	if (!news)
+		return;
+	publish(m, d);
+	// While a new bond is on its way to the disk this record still has the old one, and
+	// would be written over it. The new bond's own reading follows.
+	const struct pairing *p = &m->pairing;
+	if (!BH_BOUND(BH_B_DEV_BROWSE_SAVING, p->active && p->saving && p->dev == d))
 		store_record(m, SAVE_SERVICES, d, r, NULL);
-	}
 }
 static void browse_start(struct bh_dm *m, struct dev *d, enum bh_link_kind k)
 {
@@ -1613,7 +1617,9 @@ static void load_one(void *ctx, const struct bh_record *r)
 {
 	struct bh_dm *m = ctx;
 	struct dev *d = dev_get(m, r->bond.addr, r->bond.random);
-	if (d) {
+	// What we have had from the disk before may have been changed since, and the change
+	// not be written yet, or have failed to be.
+	if (d && !BH_BOUND(BH_B_DEV_LOAD_KNOWN, d->on_disk)) {
 		d->rec = *r;
 		d->on_disk = true;
 	}
@@ -1627,6 +1633,15 @@ static void load(struct bh_dm *m)
 	if (h->have_bdaddr)
 		memcpy(addr, h->bdaddr, 6);
 	if (!m->have_controller || memcmp(addr, m->controller, 6)) {
+		// What still waits for the disk is about the other controller's devices.
+		end_pairing(m, -ENODEV, BH_PAIR_LOST);
+		for (unsigned i = 0; i < BH_DEV_OPS; i++) {
+			struct op *o = &m->op[i];
+			if (o->kind && o->stage == AT_SAVE)
+				o->dev = NULL; // save_done() answers it
+			else if (o->kind)
+				complete(m, o, -ENODEV, BH_PAIR_LOST);
+		}
 		bh_wipe(m->dev, sizeof m->dev);
 		// A lookup that is out is the cryptography's until it answers; its answer is
 		// then found to be about keys that are gone.
@@ -1650,8 +1665,6 @@ static void load(struct bh_dm *m)
 		return;
 	}
 	m->store_ok = true;
-	for (unsigned i = 0; i < DEVS; i++)
-		m->dev[i].on_disk = false;
 	bh_store_each(m->store, load_one, m);
 	for (unsigned i = 0; i < DEVS; i++)
 		if (m->dev[i].used)
