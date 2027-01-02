@@ -11,7 +11,7 @@ CMake, Ninja and a C23 compiler; libdbus for the D-Bus front end.
     cmake --preset debug
     ninja -C build check    # tests, with address and undefined-behavior sanitizers
     ninja -C build mutate   # switches off each bounds check in turn; a test must fail
-    build/fuzz_adv -max_total_time=60    # clang only
+    build/fuzz_adv -max_total_time=60    # clang only; build/fuzz_l2cap too
 
 ## Try it without hardware
 

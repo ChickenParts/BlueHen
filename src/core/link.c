@@ -21,7 +21,7 @@ enum { OWE_NOTHING, OWE_WANTED, OWE_SENT };
 
 // cookie: a tag, what the command was, and the slot's serial number
 #define TAG 0xC1000000u
-enum { K_SCAN = 1, K_CREATE, K_ACCEPT, K_REJECT, K_CANCEL, K_DISCONNECT, K_KEY_SIZE, K_ENCRYPT, K_LTK };
+enum { K_SCAN = 1, K_CREATE, K_ACCEPT, K_REJECT, K_CANCEL, K_DISCONNECT, K_KEY_SIZE, K_ENCRYPT, K_LTK, K_UPDATE };
 
 #define KEY_SIZE 16
 #define PACKET_TYPES 0xCC18 // 7.1.5: DM1 DH1 DM3 DH3 DM5 DH5, and no EDR type ruled out
@@ -386,6 +386,25 @@ const struct bh_link *bh_link_find(const struct bh_links *l, uint16_t handle)
 {
 	const struct bh_link_slot *s = by_handle((struct bh_links *)l, handle, false);
 	return s ? &s->pub : NULL;
+}
+
+int bh_link_update_le(struct bh_links *l, uint16_t handle, uint16_t interval_min, uint16_t interval_max,
+		      uint16_t latency, uint16_t timeout)
+{
+	if (BH_BOUND(BH_B_LINK_UPD_NOTREADY, !ready(l)))
+		return -BH_E_NODEV;
+	const struct bh_link_slot *s = by_handle(l, handle, false);
+	if (BH_BOUND(BH_B_LINK_UPD_UNKNOWN, !s))
+		return -BH_E_NOENT;
+	if (!s || BH_BOUND(BH_B_LINK_UPD_ROLE, s->pub.kind != BH_LE || !s->pub.outgoing))
+		return -BH_E_INVAL;
+	uint8_t p[14] = { 0 }; // handle, interval min and max, latency, timeout, CE lengths
+	put16(p, handle);
+	put16(p + 2, interval_min);
+	put16(p + 4, interval_max);
+	put16(p + 6, latency);
+	put16(p + 8, timeout);
+	return command(l, K_UPDATE, s->serial, BH_OP_LE_CONNECTION_UPDATE, p, sizeof p);
 }
 
 // ---- command answers ----

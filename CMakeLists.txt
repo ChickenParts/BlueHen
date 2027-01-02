@@ -49,6 +49,9 @@ target_link_libraries(bh_rt PUBLIC Threads::Threads)
 # ---- protocol code: no system calls, nothing from src/rt, src/transport or daemon ----
 set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c src/core/link.c)
 add_library(bh_core STATIC ${core_sources})
+set(proto_sources src/proto/l2cap.c)
+add_library(bh_proto STATIC ${proto_sources})
+target_link_libraries(bh_proto PUBLIC bh_core)
 
 # ---- transports ----
 set(transport_sources src/transport/transport.c src/transport/h4.c src/transport/linux.c)
@@ -113,7 +116,7 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
 endif()
 add_custom_target(core_freestanding
 	COMMAND ${CMAKE_COMMAND} -DCC=${CMAKE_C_COMPILER} -DNM=${CMAKE_NM} "-DFLAGS=${freestanding_flags}"
-		"-DSOURCES=${core_sources}" -DROOT=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/freestanding
+		"-DSOURCES=${core_sources};${proto_sources}" -DROOT=${CMAKE_SOURCE_DIR} -DOUT=${CMAKE_BINARY_DIR}/freestanding
 		-P ${CMAKE_SOURCE_DIR}/cmake/freestanding.cmake
 	VERBATIM)
 add_dependencies(check core_freestanding)
@@ -123,7 +126,7 @@ set(mutants)
 # bh_mutant_test(name SOURCES ... [LIBS ...])
 function(bh_mutant_test name)
 	cmake_parse_arguments(T "" "" "SOURCES;LIBS" ${ARGN})
-	add_executable(${name}_mut EXCLUDE_FROM_ALL ${T_SOURCES} ${core_sources} tests/mutant.c)
+	add_executable(${name}_mut EXCLUDE_FROM_ALL ${T_SOURCES} ${core_sources} ${proto_sources} tests/mutant.c)
 	target_include_directories(${name}_mut PRIVATE tests)
 	target_compile_definitions(${name}_mut PRIVATE _GNU_SOURCE)
 	target_compile_options(${name}_mut PRIVATE -include ${CMAKE_SOURCE_DIR}/tests/mutant.h)
@@ -156,12 +159,18 @@ target_include_directories(test_discovery_mut PRIVATE tools/btsim)
 bh_test(test_air SOURCES tests/test_air.c LIBS bh_btsim)
 bh_mutant_test(test_air SOURCES tests/test_air.c ${btsim_sources})
 target_include_directories(test_air_mut PRIVATE tools/btsim)
-# build/fuzz_adv -max_total_time=60
+bh_test(test_l2cap SOURCES tests/test_l2cap.c LIBS bh_proto)
+bh_mutant_test(test_l2cap SOURCES tests/test_l2cap.c)
+# build/fuzz_adv -max_total_time=60 (and fuzz_l2cap)
 if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 	add_executable(fuzz_adv tests/fuzz_adv.c ${core_sources})
 	target_compile_options(fuzz_adv PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
 	target_link_options(fuzz_adv PRIVATE -fsanitize=fuzzer,address,undefined)
 	add_dependencies(check fuzz_adv)
+	add_executable(fuzz_l2cap tests/fuzz_l2cap.c ${core_sources} ${proto_sources})
+	target_compile_options(fuzz_l2cap PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+	target_link_options(fuzz_l2cap PRIVATE -fsanitize=fuzzer,address,undefined)
+	add_dependencies(check fuzz_l2cap)
 endif()
 bh_test(test_transport SOURCES tests/test_transport.c LIBS bh_transport)
 bh_mutant_test(test_transport SOURCES tests/test_transport.c ${transport_sources} LIBS bh_rt)
@@ -180,13 +189,20 @@ if(DBUS_FOUND)
 	add_dependencies(check dbus_client)
 endif()
 
+# Our stack up to L2CAP, for the interop tests.
+add_executable(l2cap_host tests/interop/l2cap_host.c daemon/port_none.c)
+target_compile_definitions(l2cap_host PRIVATE _GNU_SOURCE)
+target_link_libraries(l2cap_host PRIVATE bh_proto bh_transport bh_rt)
+add_dependencies(check l2cap_host)
+
 # Against Bumble, an independent stack (tests/interop/README.md). `check` does not need it.
 set(BLUEHEN_BUMBLE "" CACHE PATH "Python environment with Bumble, for the interop target")
 if(BLUEHEN_BUMBLE)
 	add_custom_target(interop
 		COMMAND sh ${CMAKE_SOURCE_DIR}/tests/interop/run.sh ${BLUEHEN_BUMBLE}
 			$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>
-		DEPENDS btsim bluehend bluehenctl USES_TERMINAL VERBATIM)
+			$<TARGET_FILE:l2cap_host>
+		DEPENDS btsim bluehend bluehenctl l2cap_host USES_TERMINAL VERBATIM)
 else()
 	add_custom_target(interop
 		COMMAND ${CMAKE_COMMAND} -E echo

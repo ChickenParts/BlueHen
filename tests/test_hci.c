@@ -741,6 +741,9 @@ static void a_acl(void)
 	CHECK(bh_hci_acl_send(&B, 0x42, huge, (BH_ACL_PER_HANDLE - 1) * 10) == 0 && B.acl_n == BH_ACL_PER_HANDLE - 2);
 	CHECK(bh_hci_acl_send(&B, 0x42, huge, 20) == 0 && B.acl_n == BH_ACL_PER_HANDLE);
 	CHECK(bh_hci_acl_send(&B, 0x42, huge, 1) == -BH_E_AGAIN && B.acl_n == BH_ACL_PER_HANDLE);
+	// asking says the same without sending
+	CHECK(!bh_hci_acl_room(&B, 0x42, 1) && bh_hci_acl_room(&B, 0x45, 1) && !bh_hci_acl_room(&B, 0x99, 1));
+	CHECK(!bh_hci_acl_room(&B, 0x45, (BH_ACL_QUEUE - BH_ACL_PER_HANDLE + 1) * 10) && B.acl_n == BH_ACL_PER_HANDLE);
 	// and all of them together not beyond its end
 	CHECK(bh_hci_acl_send(&B, 0x45, huge, (BH_ACL_QUEUE - BH_ACL_PER_HANDLE + 1) * 10) == -BH_E_AGAIN);
 	CHECK(bh_hci_acl_send(&B, 0x45, "z", 1) == 0 && B.acl_n == BH_ACL_PER_HANDLE + 1);
@@ -760,6 +763,7 @@ static void a_acl(void)
 	ready_up();
 	le_conn_ev(0, 0x0044, 19);
 	CHECK(bh_hci_acl_send(&B, 0x44, "x", 1) == -BH_E_NOBUFS);
+	CHECK(!bh_hci_acl_room(&B, 0x44, 1)); // nor is there ever room
 	bh_hci_block(&B, true, g_now);
 	CHECK(bh_hci_acl_send(&B, 0x44, "x", 1) == -BH_E_NODEV);
 	// connection table

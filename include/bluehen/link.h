@@ -78,6 +78,11 @@ int bh_link_encrypt_le(struct bh_links *, uint16_t handle, const uint8_t rand[8]
 // The answer to ltk_wanted(); ltk NULL: there is none.
 // 0, -BH_E_NOENT (not asked), -BH_E_AGAIN or -BH_E_NODEV.
 int bh_link_ltk_reply(struct bh_links *, uint16_t handle, const uint8_t ltk[16]);
+// On an LE link we made: ask the controller for these parameters, in its units (Core 6.0
+// Vol 4 Part E 7.8.18), which the caller has checked.
+// 0, -BH_E_NOENT, -BH_E_INVAL, -BH_E_AGAIN or -BH_E_NODEV.
+int bh_link_update_le(struct bh_links *, uint16_t handle, uint16_t interval_min, uint16_t interval_max,
+		      uint16_t latency, uint16_t timeout);
 // Answer calls from classic devices (connectable) and inquiries (discoverable). While
 // connectable, an LE central that finds us advertising is let in too. Both are off
 // again when the controller is switched off or lost. 0 or -BH_E_NODEV.

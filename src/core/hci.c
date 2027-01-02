@@ -890,6 +890,13 @@ uint64_t bh_hci_next(const struct bh_hci *h)
 bool bh_hci_idle(const struct bh_hci *h) { return h->qn == 0; }
 
 // ---- ACL data from above ----
+// Whether the queue takes that many more fragments for this connection.
+static bool fits(const struct bh_hci *h, const struct bh_hci_conn *c, size_t nfrag)
+{
+	return !BH_BOUND(BH_B_ACL_QFULL, nfrag > BH_ACL_QUEUE - h->acl_n) &&
+	       !BH_BOUND(BH_B_ACL_PER_HANDLE, nfrag > BH_ACL_PER_HANDLE - c->qn);
+}
+
 int bh_hci_acl_send(struct bh_hci *h, uint16_t handle, const void *data, size_t len)
 {
 	if (BH_BOUND(BH_B_ACL_STATE, h->state != BH_HCI_READY))
@@ -906,8 +913,7 @@ int bh_hci_acl_send(struct bh_hci *h, uint16_t handle, const void *data, size_t 
 	if (!frag)
 		return -BH_E_NOBUFS;
 	size_t nfrag = (len + frag - 1) / frag;
-	if (BH_BOUND(BH_B_ACL_QFULL, nfrag > BH_ACL_QUEUE - h->acl_n) ||
-	    BH_BOUND(BH_B_ACL_PER_HANDLE, nfrag > BH_ACL_PER_HANDLE - c->qn))
+	if (!fits(h, c, nfrag))
 		return -BH_E_AGAIN;
 	const uint8_t *d = data;
 	for (size_t i = 0; i < nfrag && h->acl_free != NO_ENTRY; i++) {
@@ -928,6 +934,18 @@ int bh_hci_acl_send(struct bh_hci *h, uint16_t handle, const void *data, size_t 
 	unsigned failed = h->st.send_failed;
 	acl_pump(h);
 	return h->st.send_failed != failed ? -BH_E_PIPE : 0;
+}
+
+bool bh_hci_acl_room(const struct bh_hci *h, uint16_t handle, size_t len)
+{
+	const struct bh_hci_conn *c = conn_find(h, handle);
+	if (BH_BOUND(BH_B_ACL_ROOM_NOCONN, !c))
+		return false;
+	const struct bh_hci_pool *pool = &h->pool[pool_of(h, c->le)];
+	size_t frag = pool->len < BH_ACL_FRAG_MAX ? pool->len : BH_ACL_FRAG_MAX;
+	if (BH_BOUND(BH_B_ACL_ROOM_NOBUF, !frag || !pool->pkts))
+		return false;
+	return fits(h, c, (len + frag - 1) / frag);
 }
 
 unsigned bh_hci_acl_free(const struct bh_hci *h, bool le)

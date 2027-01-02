@@ -1337,6 +1337,26 @@ static void a_unknown_handle(void)
 	      !bh_link_find(&L, 0x99));
 }
 
+// LE_Connection_Update (7.8.18), on a link we made.
+static void a_le_update(void)
+{
+	boot();
+	bh_hci_link(&H, false, g_now);
+	CHECK(bh_link_update_le(&L, 0x40, 24, 40, 0, 500) == -BH_E_NODEV);
+	up();
+	CHECK(bh_link_update_le(&L, 0x40, 24, 40, 0, 500) == -BH_E_NOENT);
+	classic_up(A, 0x42);
+	CHECK(bh_link_update_le(&L, 0x42, 24, 40, 0, 500) == -BH_E_INVAL);
+	le_peripheral_up(A, 0x41);
+	CHECK(bh_link_update_le(&L, 0x41, 24, 40, 0, 500) == -BH_E_INVAL);
+	le_up(B, 0x40);
+	CHECK(bh_link_update_le(&L, 0x40, 24, 40, 3, 500) == 0);
+	const uint8_t *p = params(BH_OP_LE_CONNECTION_UPDATE);
+	CHECK(plen(BH_OP_LE_CONNECTION_UPDATE) == 14 && get16(p) == 0x40 && get16(p + 2) == 24 && get16(p + 4) == 40 &&
+	      get16(p + 6) == 3 && get16(p + 8) == 500 && get16(p + 10) == 0 && get16(p + 12) == 0);
+	CHECK(BH_OP_LE_CONNECTION_UPDATE == 0x2013);
+}
+
 static void a_reset(void)
 {
 	up();
@@ -1445,6 +1465,7 @@ int main(void)
 	a_classic_encrypt();
 	a_short_key();
 	a_le_encrypt();
+	a_le_update();
 	a_disconnect_while_encrypting();
 	a_ltk();
 	a_stale_answer();

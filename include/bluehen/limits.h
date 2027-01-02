@@ -90,6 +90,37 @@
 #define BH_LE_SUPERVISION 500u
 #endif
 
+#ifndef BH_L2CAP_MTU
+#define BH_L2CAP_MTU 1024u // largest SDU received or sent
+#endif
+#ifndef BH_CHANNELS_MAX
+#define BH_CHANNELS_MAX 32u // dynamic L2CAP channels, all links together
+#endif
+#ifndef BH_CHANNELS_PER_LINK
+#define BH_CHANNELS_PER_LINK 8u // of those, at most this many for one link
+#endif
+#ifndef BH_CHANNELS_RESERVED
+#define BH_CHANNELS_RESERVED 2u // and this many that no other link can take from it
+#endif
+#ifndef BH_L2CAP_SERVERS
+#define BH_L2CAP_SERVERS 8u // PSMs served
+#endif
+#ifndef BH_L2CAP_SIG_QUEUE
+#define BH_L2CAP_SIG_QUEUE 16u // signaling commands a link holds while it cannot send
+#endif
+#ifndef BH_L2CAP_RTX_NS
+#define BH_L2CAP_RTX_NS UINT64_C(30000000000) // no answer: 1 to 60 s, Core 6.0 Vol 3 Part A 6.2.1
+#endif
+#ifndef BH_L2CAP_ERTX_NS
+#define BH_L2CAP_ERTX_NS UINT64_C(60000000000) // after "pending": 60 to 300 s, 6.2.2
+#endif
+#ifndef BH_L2CAP_ERTX_MAX_NS
+#define BH_L2CAP_ERTX_MAX_NS UINT64_C(300000000000) // however often "pending" comes, 6.2.2
+#endif
+#ifndef BH_L2CAP_SETUP_NS
+#define BH_L2CAP_SETUP_NS UINT64_C(120000000000) // configuration ends by then, 7.1.4
+#endif
+
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).
 #ifndef BH_BOUND_OFF
 #define BH_BOUND_OFF(id) 0

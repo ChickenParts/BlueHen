@@ -116,6 +116,9 @@ bool bh_hci_idle(const struct bh_hci *);                              // no comm
 // ACL data, used once there are connections to the protocols above.
 // 0, -BH_E_NODEV, -BH_E_INVAL (empty), -BH_E_NOENT, -BH_E_NOBUFS, -BH_E_AGAIN (nothing queued).
 int bh_hci_acl_send(struct bh_hci *, uint16_t handle, const void *data, size_t len);
+// Whether bh_hci_acl_send() would take `len` bytes for this connection now: what it says
+// -BH_E_AGAIN to. Asking is how to learn that there is room again.
+bool bh_hci_acl_room(const struct bh_hci *, uint16_t handle, size_t len);
 unsigned bh_hci_acl_free(const struct bh_hci *, bool le); // buffers left for that kind of link
 unsigned bh_hci_credits(const struct bh_hci *);
 bool bh_hci_has_conn(const struct bh_hci *, uint16_t handle);

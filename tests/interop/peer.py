@@ -24,7 +24,7 @@ import subprocess
 import sys
 import threading
 
-from bumble import hci, pairing
+from bumble import hci, l2cap, pairing
 from bumble.controller import Controller
 from bumble.core import AdvertisingData, PhysicalTransport
 from bumble.device import Device, DeviceConfiguration
@@ -181,6 +181,56 @@ class Delegate(pairing.PairingDelegate):
     async def get_string(self, max_length):
         self.report('pin_wanted', answered=not self.refuse)
         return None if self.refuse else self.pin
+
+
+SDP_PSM = 0x0001  # open to an unencrypted link, so no pairing is needed
+ECHO_SIZES = (1, 20, 48, 300, 672, 1024, 5)
+
+
+def serve_echo(peer):
+    """PSM 1 echoes (in place of Bumble's SDP server)."""
+
+    def opened(channel):
+        peer.report('l2cap_open', mtu=channel.peer_mtu)
+        channel.sink = channel.send_pdu
+        channel.on('close', lambda: peer.report('l2cap_closed'))
+
+    peer.device.l2cap_channel_manager.servers.pop(SDP_PSM, None)
+    peer.device.create_l2cap_server(l2cap.ClassicChannelSpec(psm=SDP_PSM, mtu=1024), opened)
+
+
+async def echo_to(peer, address):
+    """Calls, opens PSM 1, sends, and compares what comes back."""
+    for _ in range(20):  # the other side may not be up yet
+        try:
+            connection = await peer.connect(address)
+            break
+        except Exception:
+            await asyncio.sleep(0.25)
+    else:
+        peer.report('l2cap_done', ok=False, why='no connection')
+        return
+    channel = await connection.create_l2cap_channel(spec=l2cap.ClassicChannelSpec(psm=SDP_PSM, mtu=1024))
+    received = asyncio.Queue()
+    channel.sink = received.put_nowait
+    peer.report('l2cap_open', mtu=channel.peer_mtu)
+    ok = True
+    for number, size in enumerate(ECHO_SIZES):
+        data = bytes((i * 7 + number) & 0xFF for i in range(min(size, channel.peer_mtu)))
+        channel.send_pdu(data)
+        ok = ok and await asyncio.wait_for(received.get(), 10) == data
+    await asyncio.wait_for(channel.disconnect(), 10)
+    peer.report('l2cap_done', ok=ok)
+
+
+async def ask_parameters(peer):
+    """As LE peripheral, asks over L2CAP for other connection parameters."""
+    try:
+        await peer.device.update_connection_parameters(
+            peer.connection, 30, 50, 0, 5000, use_l2cap=True)
+        peer.report('l2cap_params', ok=True)
+    except Exception as error:
+        peer.report('l2cap_params', ok=False, why=str(error))
 
 
 class Peer:
@@ -350,7 +400,13 @@ async def run(args):
         peer = Peer(source, sink, kind=args.kind, io=args.io, sc=bool(args.sc),
                     mitm=bool(args.mitm), refuse=args.refuse, forget=args.forget,
                     silent_after=args.silent_after, pin=args.pin, passkey=args.passkey)
+        if args.l2cap_serve:
+            serve_echo(peer)
+        if args.l2cap_params:
+            peer.device.on('connection', lambda connection: start_task(ask_parameters(peer)))
         await peer.start()
+        if args.l2cap_echo_to:
+            start_task(echo_to(peer, args.l2cap_echo_to))
 
         def read_input():
             for line in sys.stdin:
@@ -399,6 +455,10 @@ def main():
                         help='answer nothing from this step on: ' + ', '.join(STEPS))
     parser.add_argument('--initiate', metavar='ADDR[/random]', help='connect to it')
     parser.add_argument('--pair', action='store_true', help='with --initiate: then pair and encrypt')
+    parser.add_argument('--l2cap-serve', action='store_true', help='echo on L2CAP PSM 1')
+    parser.add_argument('--l2cap-echo-to', metavar='ADDR', help='connect to it and have PSM 1 echo')
+    parser.add_argument('--l2cap-params', action='store_true',
+                        help='LE: on connection, ask for other parameters over L2CAP')
     args = parser.parse_args()
     if args.btsim and not args.listen:
         parser.error('--btsim goes with --listen')

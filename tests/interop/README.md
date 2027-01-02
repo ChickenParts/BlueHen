@@ -15,7 +15,10 @@ Python nor Bumble.
 - `selftest.py` checks the harness: Bumble pairs with Bumble, over Bumble's virtual
   controllers and over two `btsim` controllers, and `--refuse`, `--forget` and
   `--silent-after` are shown to do what they say.
-- `run.sh` runs the above, then has `bluehend` find a Bumble peer of each kind.
+- `l2cap_host.c` is our stack up to L2CAP, without the daemon.
+- `run.sh` runs the above, has `bluehend` find a Bumble peer of each kind, and has
+  `l2cap_host` open and answer a channel on PSM 1 and take an LE peripheral's request for
+  other connection parameters.
 
 **Keys that `peer.py` prints are test keys.** They come from pairings with virtual
 controllers. Do not use `peer.py` with a real device you care about: it writes the keys
@@ -32,6 +35,8 @@ controllers alone.
 
 ## Where Bumble needs help
 
+- Its controller files data from a central with a public address under the central's
+  random one, and drops it: the LE channel case runs on `btsim` only.
 - A bonded peer's all-zero IRK makes Bumble scan for a private address before it connects;
   `peer.py` connects to the address it is given.
 - LE pairing without Secure Connections: Bumble as central starts encryption with another
