@@ -1371,6 +1371,10 @@ static void t_blocked(bool le)
 	CHECK(connect_start(A, p->addr, &c) == -EPERM);
 	CHECK(pair_start(A, p->addr, &c) == -EPERM);
 	int calls = A->connects;
+	run(10 * SEC);
+	CHECK(A->connects == calls);
+	if (A->connects != calls)
+		return; // called again and again, which takes long to play out
 	run(5 * 60 * SEC);
 	CHECK(A->connects == calls);
 	// kept over a restart, and its calls are refused
