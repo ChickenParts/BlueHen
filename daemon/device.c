@@ -567,6 +567,14 @@ static void paired(struct bh_dm *m, enum bh_pair_result result, const struct bh_
 	}
 	// The identity the device gave may be another address than the one on the link.
 	struct dev *id = dev_find(m, b->addr, b->random);
+	// A device does not take the place of one that is kept, nor one that is kept another
+	// name, by what it says of itself: that takes a removal first, by a person.
+	if (BH_BOUND(BH_B_DEV_IDENTITY_TAKEN, id && id != d && (bonded(id) || id->rec.blocked)) ||
+	    BH_BOUND(BH_B_DEV_IDENTITY_CHANGED, id != d && bonded(d))) {
+		drop(m, d, k, BH_ST_REMOTE_USER_TERMINATED);
+		end_pairing(m, -EEXIST, BH_PAIR_FAILED);
+		return;
+	}
 	p->pending = (id ? id : d)->rec;
 	take_seen(m, &p->pending);
 	merge(&p->pending, b, k);

@@ -24,6 +24,8 @@ struct bh_service;
 //   -ECONNREFUSED  no connection could be made
 //   -EPERM         the device has been blocked
 //   -ENOKEY        paired, but the device wants nothing kept, so there is no bond
+//   -EEXIST        pairing: the device says it is another one than it showed itself as, and
+//                  one of the two is bonded or blocked; nothing is changed
 //   -ENOSPC        as many devices are kept as can be (BH_BONDS_MAX)
 //   -ENETDOWN, -ENODEV, -ESHUTDOWN
 //                  switched off, the controller went or was reset, the daemon is ending

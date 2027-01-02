@@ -244,6 +244,9 @@ struct peer {
 	uint32_t shown; // the number we were shown, for the other side to type
 	// Not 0: when it pairs it also gives an identity, with an IRK of this byte; 1: of zeroes.
 	uint8_t gives_irk;
+	// With gives_irk: not our own identity but this one, of this kind.
+	const uint8_t *claims;
+	bool claims_random;
 	bool old; // older than Bluetooth 2.1: it answers a PIN request itself
 	struct bh_services browsed;
 	int n_browsed;
@@ -329,8 +332,8 @@ static int peer_to_controller(void *ctx, const uint8_t *h4, size_t len)
 		if (h4[9] == 0x08) {
 			memset(copy + 10, p->gives_irk == 1 ? 0 : p->gives_irk, 16);
 		} else {
-			copy[10] = 1;
-			memcpy(copy + 11, p->addr, 6);
+			copy[10] = p->claims ? p->claims_random : 1;
+			memcpy(copy + 11, p->claims ? p->claims : p->addr, 6);
 		}
 		h4 = copy;
 	}
@@ -2211,6 +2214,59 @@ static void t_identity(uint8_t fill)
 	discover_end(A);
 }
 
+// A device we do not know that, pairing, says it is one we are bonded with: it does not get
+// that one's place, whatever the person answered to the question about an unknown device.
+static void t_takeover(bool classic_one)
+{
+	bonded_world();
+	const uint8_t *victim = classic_one ? C1->addr : K->addr;
+	struct bh_record before, after;
+	CHECK(on_disk(A, victim, !classic_one, &before));
+	struct peer *s = new_peer(true, 0x44);
+	s->gives_irk = 0x77;
+	s->claims = victim;
+	s->claims_random = !classic_one;
+	uint8_t irk[16], private[6];
+	memset(irk, 0x77, 16);
+	private_address(private, irk, 0x0ABCDE);
+	memcpy(s->adv_addr, private, 6);
+	run(200 * MS);
+	peer_ready(s);
+	appear(s);
+	discover(A);
+	struct res r = { 0 };
+	CHECK(pair_start(A, private, &r) == 0);
+	UNTIL(r.n, 60 * SEC);
+	CHECK(is(&r, -EEXIST));
+	run(3 * SEC);
+	CHECK(on_disk(A, victim, !classic_one, &after) && !memcmp(&before.bond, &after.bond, sizeof before.bond));
+	CHECK(!saved(A, private, true) && !connected(A, private) && !connected(A, victim));
+	discover_end(A);
+}
+
+// Nor does a bonded device become another one by saying so while it is paired afresh: its
+// bond stays as and where it is.
+static void t_renamed(void)
+{
+	bonded_world();
+	struct bh_record before, after;
+	CHECK(on_disk(A, K->addr, true, &before));
+	static const uint8_t other[6] = { 0x09, 0x08, 0x07, 0x06, 0x05, 0xC4 };
+	K->gives_irk = 0x77;
+	K->claims = other;
+	K->claims_random = true;
+	appear(K);
+	discover(A);
+	struct res r = { 0 };
+	CHECK(pair_start(A, K->addr, &r) == 0);
+	UNTIL(r.n, 60 * SEC);
+	CHECK(is(&r, -EEXIST));
+	run(3 * SEC);
+	CHECK(on_disk(A, K->addr, true, &after) && !memcmp(&before.bond, &after.bond, sizeof before.bond));
+	CHECK(!saved(A, other, true) && dev(A, K->addr).bonded);
+	discover_end(A);
+}
+
 // A stranger that replays an old address of a bonded device gets a link and no more, and
 // nothing is forgotten for it.
 static void t_replay(void)
@@ -2819,6 +2875,9 @@ int main(int argc, char **argv)
 	T(t_private());
 	T(t_identity(0x5A));
 	T(t_identity(1));
+	T(t_takeover(false));
+	T(t_takeover(true));
+	T(t_renamed());
 	T(t_replay());
 	T(t_same_irk());
 	T(t_negative_cache());

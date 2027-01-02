@@ -207,6 +207,8 @@ Classic pairing runs in the controller. Low Energy pairing needs P-256, AES and 
 
 Devices from before Bluetooth 2.1, including some old keyboards, can only pair with a PIN. It protects poorly against someone listening during pairing, so a device that can do better is never allowed to fall back to it.
 
+A pairing does not move or replace a bond by what the device says of itself: if the identity address it sends is not the address it showed itself as, and that identity is bonded or blocked (or the address it showed is bonded), the pairing fails and the user has to remove the old device first.
+
 ### Reconnecting
 
 A Low Energy device that is bonded, trusted and not blocked is connected when it is heard advertising as connectable, once per time it is heard. Classic devices call us. A trusted classic device is also called, after 1, 2, 4 and up to 60 seconds, at most 10 times, when it was lost: the link timed out (reason 0x08), the link layer stopped answering (0x22) or the controller was reset. It is not lost when it ended the link itself (0x13 to 0x15), when we ended it, when authentication or encryption failed, or after the power was switched off. The counts start anew after a secured link has lasted 30 seconds.
