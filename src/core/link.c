@@ -135,6 +135,16 @@ static void owe_disconnect(struct bh_link_slot *s, uint8_t reason)
 	s->deadline = 0;
 }
 
+// A link whose key, or encryption, is not to be relied on.
+static void distrust(struct bh_link_slot *s)
+{
+	s->weak = true;
+	s->keysize = OWE_NOTHING;
+	s->pub.encrypted = s->pub.aes_ccm = false;
+	s->pub.key_size = 0;
+	owe_disconnect(s, BH_ST_AUTHENTICATION_FAILURE);
+}
+
 static void drop_send(struct bh_links *l, struct bh_link_slot *s)
 {
 	uint8_t p[3]; // 7.1.6: handle, reason
@@ -349,6 +359,64 @@ int bh_link_encrypt_le(struct bh_links *l, uint16_t handle, const uint8_t rand[8
 	return rc;
 }
 
+int bh_link_encrypt(struct bh_links *l, uint16_t handle, uint64_t now)
+{
+	l->now = now;
+	if (BH_BOUND(BH_B_LINK_ON_NOTREADY, !ready(l)))
+		return -BH_E_NODEV;
+	struct bh_link_slot *s = by_handle(l, handle, false);
+	if (!s || BH_BOUND(BH_B_LINK_ON_ENDING, s->drop != OWE_NOTHING))
+		return -BH_E_NOENT;
+	if (BH_BOUND(BH_B_LINK_ON_KIND, s->pub.kind != BH_CLASSIC))
+		return -BH_E_INVAL;
+	if (BH_BOUND(BH_B_LINK_ON_ALREADY, s->pub.encrypted))
+		return -BH_E_EXIST;
+	if (BH_BOUND(BH_B_LINK_ON_BUSY, s->encrypting || s->keysize != OWE_NOTHING))
+		return -BH_E_AGAIN;
+	uint8_t p[3]; // 7.1.16: handle, on
+	put16(p, handle);
+	p[2] = 1;
+	uint16_t serial = s->serial;
+	int rc = command(l, K_ENCRYPT, serial, BH_OP_SET_CONNECTION_ENCRYPTION, p, sizeof p);
+	if (!rc && s->serial == serial)
+		s->encrypting = true;
+	return rc;
+}
+
+void bh_link_distrust(struct bh_links *l, uint16_t handle, uint64_t now)
+{
+	l->now = now;
+	struct bh_link_slot *s = by_handle(l, handle, false);
+	if (!s)
+		return;
+	distrust(s);
+	pump(l);
+}
+
+int bh_link_require_sc(struct bh_links *l, uint16_t handle, uint64_t now)
+{
+	l->now = now;
+	struct bh_link_slot *s = by_handle(l, handle, false);
+	if (!s)
+		return -BH_E_NOENT;
+	if (BH_BOUND(BH_B_LINK_SC_KIND, s->pub.kind != BH_CLASSIC))
+		return -BH_E_INVAL;
+	s->need_sc = true;
+	// on already, or on its way on: aes_ccm says which kind
+	if (BH_BOUND(BH_B_LINK_SC_LATE, (s->pub.encrypted || s->keysize != OWE_NOTHING) && !s->pub.aes_ccm)) {
+		distrust(s);
+		pump(l);
+		return -BH_E_PIPE;
+	}
+	return 0;
+}
+
+const struct bh_link *bh_link_classic(const struct bh_links *l, const uint8_t addr[6])
+{
+	const struct bh_link_slot *s = by_addr((struct bh_links *)l, BH_CLASSIC, addr, false);
+	return s && !BH_BOUND(BH_B_LINK_BY_ADDR, s->state == L_DROPPING) ? &s->pub : NULL;
+}
+
 int bh_link_ltk_reply(struct bh_links *l, uint16_t handle, const uint8_t ltk[16])
 {
 	struct bh_link_slot *s = by_handle(l, handle, false);
@@ -430,11 +498,7 @@ static void scan_done(struct bh_links *l, int status)
 // A classic link whose key is not 16 bytes long, or that stopped being encrypted.
 static void too_weak(struct bh_links *l, struct bh_link_slot *s)
 {
-	s->weak = true;
-	s->keysize = OWE_NOTHING;
-	s->pub.encrypted = s->pub.aes_ccm = false;
-	s->pub.key_size = 0;
-	owe_disconnect(s, BH_ST_AUTHENTICATION_FAILURE);
+	distrust(s);
 	encrypted(l, s, BH_ST_INSUFFICIENT_SECURITY);
 }
 
@@ -707,6 +771,10 @@ static void encryption_change(struct bh_links *l, const uint8_t *p, size_t len)
 	if (s->pub.kind == BH_LE) {
 		s->pub.encrypted = s->pub.aes_ccm = true;
 		encrypted(l, s, 0);
+		return;
+	}
+	if (BH_BOUND(BH_B_LINK_NEED_SC, s->need_sc && on != 2)) {
+		too_weak(l, s);
 		return;
 	}
 	// A classic link counts as encrypted once its key size is known.

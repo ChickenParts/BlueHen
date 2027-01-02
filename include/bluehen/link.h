@@ -43,7 +43,7 @@ struct bh_link_slot {
 	struct bh_link pub;
 	uint8_t state, cancel, drop, keysize; // what this slot is, and three commands it may owe
 	uint8_t drop_reason, tries;
-	bool timed_out, encrypting, ltk_asked, weak;
+	bool timed_out, encrypting, ltk_asked, weak, need_sc;
 	uint16_t serial; // tells this use of the slot from the ones before
 	uint64_t deadline, not_before;
 };
@@ -75,6 +75,21 @@ int bh_link_disconnect(struct bh_links *, uint16_t handle, uint8_t reason, uint6
 // 0, -BH_E_NOENT, -BH_E_INVAL, -BH_E_AGAIN or -BH_E_NODEV.
 int bh_link_encrypt_le(struct bh_links *, uint16_t handle, const uint8_t rand[8], uint16_t ediv,
 		       const uint8_t ltk[16]);
+// On a classic link that has been authenticated: turn encryption on; encrypted()
+// follows. 0, -BH_E_NOENT, -BH_E_INVAL (an LE link), -BH_E_EXIST (it is on),
+// -BH_E_AGAIN or -BH_E_NODEV.
+int bh_link_encrypt(struct bh_links *, uint16_t handle, uint64_t now);
+// The key of this classic link is one of Secure Connections: from now on it counts as
+// encrypted only with AES-CCM, and is ended otherwise. 0, -BH_E_NOENT, -BH_E_INVAL (an
+// LE link) or -BH_E_PIPE (it was encrypted otherwise already: distrusted at once).
+int bh_link_require_sc(struct bh_links *, uint16_t handle, uint64_t now);
+// The key of this link must not be used: it is not reported encrypted again, data on it
+// is dropped, and it is disconnected (authentication failure). down() follows, and no
+// other callback.
+void bh_link_distrust(struct bh_links *, uint16_t handle, uint64_t now);
+// The classic link with this device: one that is up (`used`), or one being made, which
+// has no handle yet. NULL: none.
+const struct bh_link *bh_link_classic(const struct bh_links *, const uint8_t addr[6]);
 // The answer to ltk_wanted(); ltk NULL: there is none.
 // 0, -BH_E_NOENT (not asked), -BH_E_AGAIN or -BH_E_NODEV.
 int bh_link_ltk_reply(struct bh_links *, uint16_t handle, const uint8_t ltk[16]);

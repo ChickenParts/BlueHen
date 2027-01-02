@@ -188,7 +188,7 @@ static uint16_t cmd_op(int i) { return (uint16_t)(W.pk[i][1] | W.pk[i][2] << 8);
 
 static bool is_status_command(uint16_t op)
 {
-	return op == BH_OP_CREATE_CONNECTION || op == BH_OP_DISCONNECT || op == BH_OP_ACCEPT_CONNECTION_REQUEST ||
+	return op == BH_OP_SET_CONNECTION_ENCRYPTION || op == BH_OP_CREATE_CONNECTION || op == BH_OP_DISCONNECT || op == BH_OP_ACCEPT_CONNECTION_REQUEST ||
 	       op == BH_OP_REJECT_CONNECTION_REQUEST || op == BH_OP_REJECT_SYNC_CONNECTION ||
 	       op == BH_OP_LE_CREATE_CONNECTION || op == BH_OP_LE_ENABLE_ENCRYPTION;
 }
@@ -1444,6 +1444,114 @@ static void a_spec_literals(void)
 	CHECK(BH_LE_EV_LONG_TERM_KEY_REQUEST == 0x05);
 }
 
+// ---- what pairing asks of the links ----
+static void a_classic_turn_on(void)
+{
+	up();
+	classic_up(A, 0x40);
+	CHECK(bh_link_encrypt(&L, 0x41, g_now) == -BH_E_NOENT);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == 0);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == -BH_E_AGAIN);
+	const uint8_t *p = params(BH_OP_SET_CONNECTION_ENCRYPTION);
+	CHECK(sent(BH_OP_SET_CONNECTION_ENCRYPTION) == 1 && plen(BH_OP_SET_CONNECTION_ENCRYPTION) == 3 &&
+	      get16(p) == 0x40 && p[2] == 1);
+	run();
+	enc_ev(0, 0x40, 1, 4);
+	run();
+	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == 0 && bh_link_find(&L, 0x40)->encrypted);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == -BH_E_EXIST && sent(BH_OP_SET_CONNECTION_ENCRYPTION) == 1);
+
+	up(); // the controller refuses: said once, and it can be tried again
+	classic_up(A, 0x40);
+	S.bad_op = BH_OP_SET_CONNECTION_ENCRYPTION;
+	S.bad_status = BH_ST_COMMAND_DISALLOWED;
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == 0);
+	run();
+	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == BH_ST_COMMAND_DISALLOWED && sent(BH_OP_DISCONNECT) == 0);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == 0);
+
+	up(); // classic only, and not on a link being ended
+	le_up(A, 0x41);
+	CHECK(bh_link_encrypt(&L, 0x41, g_now) == -BH_E_INVAL);
+	classic_up(B, 0x40);
+	CHECK(bh_link_disconnect(&L, 0x40, BH_ST_REMOTE_USER_TERMINATED, g_now) == 0);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == -BH_E_NOENT && sent(BH_OP_SET_CONNECTION_ENCRYPTION) == 0);
+	bh_hci_block(&H, true, g_now);
+	CHECK(bh_link_encrypt(&L, 0x40, g_now) == -BH_E_NODEV);
+}
+
+// A key from Secure Connections: nothing but AES-CCM counts.
+static void a_require_sc(void)
+{
+	up();
+	classic_up(A, 0x40);
+	CHECK(bh_link_require_sc(&L, 0x41, g_now) == -BH_E_NOENT);
+	CHECK(bh_link_require_sc(&L, 0x40, g_now) == 0 && sent(BH_OP_DISCONNECT) == 0);
+	enc_ev(0, 0x40, 2, 4);
+	run();
+	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == 0 && bh_link_find(&L, 0x40)->encrypted);
+
+	up();
+	classic_up(A, 0x40);
+	CHECK(bh_link_require_sc(&L, 0x40, g_now) == 0);
+	enc_ev(0, 0x40, 1, 4); // E0
+	run();
+	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == BH_ST_INSUFFICIENT_SECURITY && !last_ev(ENC)->link.encrypted);
+	CHECK(sent(BH_OP_DISCONNECT) == 1 && sent(BH_OP_READ_ENCRYPTION_KEY_SIZE) == 0);
+
+	up(); // asked when it is already on with E0
+	classic_up(A, 0x40);
+	enc_ev(0, 0x40, 1, 4);
+	run();
+	// distrusted at once, and no callback from inside the call
+	CHECK(bh_link_require_sc(&L, 0x40, g_now) == -BH_E_PIPE);
+	CHECK(count_ev(ENC) == 1 && !bh_link_find(&L, 0x40)->encrypted && sent(BH_OP_DISCONNECT) == 1);
+
+	up(); // LE encryption is AES-CCM, whatever the event says
+	le_up(A, 0x41);
+	CHECK(bh_link_require_sc(&L, 0x41, g_now) == -BH_E_INVAL);
+}
+
+static void a_distrust(void)
+{
+	up();
+	classic_up(A, 0x40);
+	bh_link_distrust(&L, 0x41, g_now);
+	CHECK(sent(BH_OP_DISCONNECT) == 0);
+	bh_link_distrust(&L, 0x40, g_now);
+	CHECK(sent(BH_OP_DISCONNECT) == 1 && params(BH_OP_DISCONNECT)[2] == BH_ST_AUTHENTICATION_FAILURE);
+	enc_ev(0, 0x40, 2, 4); // too late: never encrypted, no data, nothing said
+	acl_in(0x2040, "after");
+	run();
+	CHECK(count_ev(ENC) == 0 && count_ev(ACL) == 0 && !bh_link_find(&L, 0x40)->encrypted);
+
+	up();
+	classic_up(A, 0x40);
+	enc_ev(0, 0x40, 2, 4);
+	run();
+	bh_link_distrust(&L, 0x40, g_now);
+	CHECK(!bh_link_find(&L, 0x40)->encrypted && sent(BH_OP_DISCONNECT) == 1);
+}
+
+static void a_by_address(void)
+{
+	up();
+	CHECK(bh_link_classic(&L, A) == NULL);
+	CHECK(bh_link_connect(&L, BH_CLASSIC, A, false, g_now) == 0);
+	run();
+	const struct bh_link *l = bh_link_classic(&L, A); // being made: no handle yet
+	CHECK(l && !l->used && !memcmp(l->addr, A, 6));
+	conn(0, 0x40, A);
+	run();
+	l = bh_link_classic(&L, A);
+	CHECK(l && l->used && l->handle == 0x40 && bh_link_classic(&L, B) == NULL);
+	le_up(B, 0x41);
+	CHECK(bh_link_classic(&L, B) == NULL); // LE is another thing
+	up(); // one that was not asked for, on its way out, is nobody's
+	conn(0, 0x40, A);
+	CHECK(bh_link_classic(&L, A) == NULL);
+}
+
 int main(void)
 {
 	a_spec_literals();
@@ -1463,6 +1571,10 @@ int main(void)
 	a_queue_full();
 	a_retry_outlives_traffic();
 	a_classic_encrypt();
+	a_classic_turn_on();
+	a_require_sc();
+	a_distrust();
+	a_by_address();
 	a_short_key();
 	a_le_encrypt();
 	a_le_update();
