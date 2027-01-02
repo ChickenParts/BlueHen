@@ -1,4 +1,7 @@
 // bluehend --controller SPEC [--ctl PATH] [--no-dbus] [--bus ADDRESS] [--trace]
+// SPEC: h4:PATH, a Unix socket carrying H4; linux:hciN, a Linux controller that is down
+// (needs CAP_NET_ADMIN); fd:N, a channel another program opened and handed over as
+// descriptor N, which ends the daemon when it closes.
 // --bus names a D-Bus daemon other than the system bus to be org.bluez on.
 #include "bluehen/transport.h"
 #include "bluez.h"
@@ -35,7 +38,7 @@ static void signalled(void *arg, unsigned events)
 
 static int usage(void)
 {
-	fprintf(stderr, "usage: bluehend --controller h4:PATH|linux:hciN [--ctl PATH] [--no-dbus] [--bus ADDRESS] [--trace]\n");
+	fprintf(stderr, "usage: bluehend --controller h4:PATH|linux:hciN|fd:N [--ctl PATH] [--no-dbus] [--bus ADDRESS] [--trace]\n");
 	return 2;
 }
 
@@ -105,11 +108,12 @@ int main(int argc, char **argv)
 
 	bh_service_start(service);
 	int rc = bh_loop_run(loop);
+	bool failed = bh_service_failed(service);
 	bh_ctl_free(ctl);
 	bh_bluez_free(bluez);
 	bh_service_free(service);
 	bh_loop_free(loop);
 	close(signal_pipe[0]);
 	close(signal_pipe[1]);
-	return rc ? 1 : 0;
+	return rc || failed ? 1 : 0;
 }

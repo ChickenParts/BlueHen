@@ -29,6 +29,8 @@ struct bh_service_stats {
 
 struct bh_service *bh_service_new(struct bh_loop *, const char *controller, bool trace);
 void bh_service_free(struct bh_service *);
+// The loop was ended because the controller's channel cannot come back.
+bool bh_service_failed(const struct bh_service *);
 void bh_service_start(struct bh_service *); // opens the controller, and again every 2 s while it is not there
 // Switches scanning off, resets the controller and then quits the loop.
 void bh_service_shutdown(struct bh_service *);

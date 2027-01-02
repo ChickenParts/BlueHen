@@ -59,7 +59,8 @@ add_library(bh_crypto STATIC src/rt/crypto_openssl.c)
 target_link_libraries(bh_crypto PUBLIC OpenSSL::Crypto)
 
 # ---- transports ----
-set(transport_sources src/transport/transport.c src/transport/h4.c src/transport/linux.c)
+set(transport_sources src/transport/transport.c src/transport/h4.c src/transport/packet.c src/transport/linux.c
+	src/transport/fd.c)
 add_library(bh_transport STATIC ${transport_sources})
 target_compile_definitions(bh_transport PRIVATE _GNU_SOURCE)
 target_link_libraries(bh_transport PUBLIC bh_rt)
@@ -234,9 +235,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux") # the test watches what the store frees
 	target_link_options(test_store_pthread PRIVATE -Wl,--wrap=free)
 endif()
 add_test(NAME test_daemon COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_daemon.sh
-	$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>)
+	$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl> $<TARGET_FILE:fd_exec>)
 set_tests_properties(test_daemon PROPERTIES TIMEOUT 120)
-add_dependencies(check btsim bluehend bluehenctl)
+add_executable(fd_exec tests/fd_exec.c)
+target_compile_definitions(fd_exec PRIVATE _GNU_SOURCE)
+add_dependencies(check btsim bluehend bluehenctl fd_exec)
 if(DBUS_FOUND)
 	add_executable(dbus_client tests/dbus_client.c)
 	target_link_libraries(dbus_client PRIVATE PkgConfig::DBUS)

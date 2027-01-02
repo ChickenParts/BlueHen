@@ -25,7 +25,7 @@ struct bh_service {
 	struct bh_loop *loop;
 	const char *spec;
 	struct bh_hci_trace traced;
-	bool trace, present, user_off, rfkill, stopping;
+	bool trace, present, user_off, rfkill, stopping, failed;
 	int timer, reopen;
 	struct bh_transport *transport;
 	struct bh_hci hci;
@@ -261,9 +261,17 @@ static void open_controller(void *arg)
 	struct bh_service *s = arg;
 	const struct bh_transport_cb cb = { s, t_rx, t_link, t_blocked, t_lost, t_gone };
 	s->reopen = 0;
-	s->transport = bh_transport_open(s->loop, s->spec, &cb, NULL);
-	if (!s->transport)
-		later(s);
+	int err;
+	s->transport = bh_transport_open(s->loop, s->spec, &cb, &err);
+	if (s->transport)
+		return;
+	if (err == -ENOTRECOVERABLE) { // a channel that was handed to us, and is used up
+		fprintf(stderr, "bluehend: %s: no channel to use, and it cannot be opened again; ending\n", s->spec);
+		s->failed = true;
+		bh_loop_quit(s->loop);
+		return;
+	}
+	later(s);
 }
 
 // ---- for the front ends ----
@@ -288,6 +296,8 @@ struct bh_service *bh_service_new(struct bh_loop *loop, const char *controller, 
 	return s;
 }
 
+bool bh_service_failed(const struct bh_service *s) { return s->failed; }
+
 void bh_service_free(struct bh_service *s)
 {
 	if (s->timer > 0)
@@ -301,7 +311,7 @@ void bh_service_free(struct bh_service *s)
 void bh_service_start(struct bh_service *s)
 {
 	open_controller(s);
-	if (!s->transport)
+	if (!s->transport && !s->failed)
 		fprintf(stderr, "bluehend: no controller yet, waiting for it\n");
 }
 

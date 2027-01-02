@@ -1,5 +1,6 @@
 // The channel to a controller. A transport is chosen by a spec "prefix:argument"; built
-// in are "h4:/path/to/socket" and "linux:hci0". A port adds its own with
+// in are "h4:/path/to/socket", "linux:hci0" and "fd:N" (a channel that was handed over
+// open; see src/transport/fd.c). A port adds its own with
 // bh_transport_register(). Errors are negative errno values. Everything runs on the
 // loop's thread.
 #pragma once
@@ -35,6 +36,7 @@ struct bh_transport {
 	bool closed;
 };
 
+// NULL: *err says why. -ENOTRECOVERABLE: opening the spec again cannot work either.
 struct bh_transport *bh_transport_open(struct bh_loop *, const char *spec, const struct bh_transport_cb *, int *err);
 int bh_transport_send(struct bh_transport *, const uint8_t *h4, size_t len);
 void bh_transport_close(struct bh_transport *); // safe from within a callback

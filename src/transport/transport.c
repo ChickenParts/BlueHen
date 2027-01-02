@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern const struct bh_transport_ops bh_transport_h4, bh_transport_linux;
+extern const struct bh_transport_ops bh_transport_h4, bh_transport_linux, bh_transport_fd;
 
 #define MAX_PORTS 8
 static const struct bh_transport_ops *ports[MAX_PORTS];
@@ -29,6 +29,8 @@ static const struct bh_transport_ops *find(const char *spec, size_t n)
 			return ports[i];
 	if (is(&bh_transport_h4, spec, n))
 		return &bh_transport_h4;
+	if (is(&bh_transport_fd, spec, n))
+		return &bh_transport_fd;
 #ifdef __linux__
 	if (is(&bh_transport_linux, spec, n))
 		return &bh_transport_linux;

@@ -14,6 +14,10 @@
 #include <fcntl.h>
 #include <malloc.h>
 #include <stdlib.h>
+#include <termios.h>
+#ifdef __linux__
+#include <sys/eventfd.h>
+#endif
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sched.h>
@@ -307,6 +311,218 @@ static void t_wipe(void)
 	CHECK(dirty_frees == 0);
 }
 
+// ---- a channel handed over as a descriptor ----
+// A socket pair with our end at a number of its own, so that no two tests use the same.
+static int fd_pair(int type, int at, int sv[2])
+{
+	CHECK(socketpair(AF_UNIX, type, 0, sv) == 0);
+	CHECK(dup2(sv[0], at) == at);
+	close(sv[0]);
+	sv[0] = at;
+	return at;
+}
+static struct bh_transport *open_spec(const char *spec, int *err)
+{
+	n_rx = n_up = n_gone = 0;
+	close_in_rx = false;
+	*err = 1;
+	return bh_transport_open(L, spec, &CB, err);
+}
+static struct bh_transport *open_fd(int fd, int *err)
+{
+	char spec[32];
+	snprintf(spec, sizeof spec, "fd:%d", fd);
+	return open_spec(spec, err);
+}
+static void refused_fd(const char *spec)
+{
+	int err;
+	struct bh_transport *t = open_spec(spec, &err);
+	if (t || err != -ENOTRECOVERABLE) {
+		printf("  %s: %d\n", spec, err);
+		CHECK(!"refused");
+		bh_transport_close(t);
+	} else {
+		CHECK(true);
+	}
+}
+static bool closed_fd(int fd) { return fcntl(fd, F_GETFD) < 0 && errno == EBADF; }
+
+// The descriptor's flags are set, and closing the transport closes it.
+static void fd_opened(int fd)
+{
+	CHECK(T != NULL && n_up == 0);
+	CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
+	CHECK(fcntl(fd, F_GETFL) & O_NONBLOCK);
+	UNTIL(n_up);
+	CHECK(n_up == 1);
+}
+
+static void t_fd_stream(void)
+{
+	int sv[2], err;
+	int fd = fd_pair(SOCK_STREAM, 100, sv);
+	T = open_fd(fd, &err);
+	CHECK(err == 0);
+	fd_opened(fd);
+	// H4, cut anywhere
+	static const uint8_t stream[] = { 4, 14, 4, 1, 3, 12, 0, 4, 1, 0 };
+	put(sv[1], stream, 5);
+	spin(2);
+	CHECK(n_rx == 0);
+	put(sv[1], stream + 5, sizeof stream - 5);
+	UNTIL(n_rx == 2);
+	CHECK(n_rx == 2 && rx_n[0] == 7 && rx_n[1] == 3);
+	uint8_t got[8];
+	CHECK(bh_transport_send(T, (const uint8_t[]){ 1, 3, 12, 0 }, 4) == 0);
+	CHECK(read(sv[1], got, sizeof got) == 4 && got[1] == 3);
+	close(sv[1]);
+	UNTIL(n_gone);
+	CHECK(n_gone == 1 && bh_transport_send(T, got, 4) == -EPIPE);
+	bh_transport_close(T);
+	T = NULL;
+	CHECK(closed_fd(fd));
+	// the number is used up, whatever is there now
+	int again[2];
+	fd_pair(SOCK_STREAM, fd, again);
+	CHECK(!open_fd(fd, &err) && err == -ENOTRECOVERABLE);
+	CHECK(!closed_fd(fd)); // and left alone
+	close(fd);
+	close(again[1]);
+}
+
+static void t_fd_packets(void)
+{
+	static const int type[] = { SOCK_SEQPACKET, SOCK_DGRAM };
+	for (int i = 0; i < 2; i++) {
+		int sv[2], err;
+		int fd = fd_pair(type[i], 110 + i, sv);
+		T = open_fd(fd, &err);
+		CHECK(err == 0);
+		fd_opened(fd);
+		// a packet a read: nothing is put together or cut apart
+		put(sv[1], (const uint8_t[]){ 4, 14, 4, 1, 3, 12, 0 }, 7);
+		put(sv[1], (const uint8_t[]){ 4, 1, 0 }, 3);
+		put(sv[1], (const uint8_t[]){ 4, 14 }, 2); // the core checks what is in it
+		UNTIL(n_rx == 3);
+		CHECK(n_rx == 3 && rx_n[0] == 7 && rx_n[1] == 3 && rx_n[2] == 2 && rx[1][1] == 1);
+		CHECK(rx_at && zero(rx_at, rx_len)); // wiped once handed over
+		uint8_t got[16];
+		CHECK(bh_transport_send(T, (const uint8_t[]){ 1, 3, 12, 0 }, 4) == 0);
+		CHECK(bh_transport_send(T, (const uint8_t[]){ 1, 9, 16, 0 }, 4) == 0);
+		CHECK(read(sv[1], got, sizeof got) == 4 && got[1] == 3);
+		CHECK(read(sv[1], got, sizeof got) == 4 && got[1] == 9);
+		// the other end closes: a datagram socket learns of it when it next sends
+		close(sv[1]);
+		if (type[i] == SOCK_DGRAM)
+			CHECK(bh_transport_send(T, got, 4) == -EPIPE);
+		UNTIL(n_gone);
+		spin(2);
+		CHECK(n_gone == 1 && bh_transport_send(T, got, 4) == -EPIPE);
+		bh_transport_close(T);
+		T = NULL;
+		CHECK(closed_fd(fd));
+	}
+	// closing from within a callback
+	int sv[2], err;
+	int fd = fd_pair(SOCK_SEQPACKET, 112, sv);
+	T = open_fd(fd, &err);
+	close_in_rx = true;
+	put(sv[1], (const uint8_t[]){ 4, 1, 0 }, 3);
+	put(sv[1], (const uint8_t[]){ 4, 1, 0 }, 3);
+	UNTIL(n_rx);
+	spin(2);
+	CHECK(n_rx == 1 && T == NULL && closed_fd(fd));
+	close(sv[1]);
+}
+
+// A FIFO and a terminal are streams too.
+static void t_fd_other_streams(void)
+{
+	static const uint8_t ev[] = { 4, 1, 0 };
+	char name[64];
+	snprintf(name, sizeof name, "fifo-test-%d", (int)getpid());
+	CHECK(mkfifo(name, 0600) == 0);
+	int err, fd = open(name, O_RDWR);
+	CHECK(dup2(fd, 120) == 120);
+	close(fd);
+	unlink(name);
+	T = open_fd(120, &err);
+	CHECK(err == 0);
+	fd_opened(120);
+	CHECK(bh_transport_send(T, ev, sizeof ev) == 0); // a FIFO gives back what is written
+	UNTIL(n_rx);
+	CHECK(n_rx == 1 && rx_n[0] == 3);
+	bh_transport_close(T);
+	T = NULL;
+
+	int master = posix_openpt(O_RDWR | O_NOCTTY);
+	CHECK(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+	fd = open(ptsname(master), O_RDWR | O_NOCTTY);
+	struct termios tio;
+	CHECK(fd >= 0 && tcgetattr(fd, &tio) == 0);
+	cfmakeraw(&tio); // whoever hands a terminal over has set it up
+	CHECK(tcsetattr(fd, TCSANOW, &tio) == 0);
+	CHECK(dup2(fd, 121) == 121);
+	close(fd);
+	T = open_fd(121, &err);
+	CHECK(err == 0);
+	fd_opened(121);
+	put(master, ev, sizeof ev);
+	UNTIL(n_rx);
+	CHECK(n_rx == 1 && rx_n[0] == 3);
+	bh_transport_close(T);
+	T = NULL;
+	close(master);
+}
+
+static void t_fd_refused(void)
+{
+	int sv[2], err;
+	int fd = fd_pair(SOCK_STREAM, 100 + 30, sv); // 130: see "fd:12:" below
+	static const char *const bad[] = { "fd:", "fd:x", "fd: 130", "fd:+130", "fd:130 ", "fd:12:", "fd:-1",
+					   "fd:4294967426", "fd:18446744073709551746", "fd:999" };
+	for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
+		refused_fd(bad[i]);
+	CHECK(!(fcntl(fd, F_GETFD) & FD_CLOEXEC) && !(fcntl(fd, F_GETFL) & O_NONBLOCK)); // untouched
+	close(sv[1]);
+	close(fd);
+	// standard input, output and error are not for this, even as sockets
+	for (int std = 0; std <= 2; std++) {
+		int keep = dup(std);
+		fd_pair(SOCK_STREAM, std, sv);
+		char spec[16];
+		snprintf(spec, sizeof spec, "fd:%d", std);
+		struct bh_transport *t = open_spec(spec, &err);
+		bh_transport_close(t);
+		if (!t)
+			close(std);
+		dup2(keep, std);
+		close(keep);
+		close(sv[1]);
+		CHECK(!t && err == -ENOTRECOVERABLE);
+	}
+	// not readable and writable
+	char name[64];
+	snprintf(name, sizeof name, "fifo-test-%d", (int)getpid());
+	CHECK(mkfifo(name, 0600) == 0);
+	int r = open(name, O_RDONLY | O_NONBLOCK);
+	int w = open(name, O_WRONLY | O_NONBLOCK);
+	CHECK(dup2(r, 131) == 131 && dup2(w, 132) == 132);
+	unlink(name);
+	refused_fd("fd:131");
+	refused_fd("fd:132");
+	close(131), close(132), close(r), close(w);
+	// neither a socket of a kind that carries packets, nor a stream
+#ifdef __linux__
+	fd = eventfd(0, 0);
+	CHECK(dup2(fd, 133) == 133);
+	close(fd);
+	refused_fd("fd:133");
+	close(133);
+#endif
+}
+
 // ---- a port's own transport ----
 static struct bh_transport *fake;
 static int fake_closed;
@@ -441,6 +657,10 @@ int main(void)
 	t_bad_input();
 	t_queue();
 	t_wipe();
+	t_fd_stream();
+	t_fd_packets();
+	t_fd_other_streams();
+	t_fd_refused();
 	t_registry();
 	t_listen();
 	close(srv);

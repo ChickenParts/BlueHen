@@ -6,6 +6,7 @@
 #include "rt/clock.h"
 #include "rt/loop.h"
 #include "transport/h4frame.h"
+#include "transport/port.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -22,6 +23,7 @@ struct h4 {
 	struct bh_loop *loop;
 	int fd, timer;
 	bool dead; // nothing more is read or written
+	bool socket;
 	struct packet *tx[BH_TX_QUEUE];
 	unsigned tx_head, tx_n;
 	uint8_t in[BH_H4_MAX];
@@ -69,7 +71,7 @@ static void die(struct bh_transport *t)
 // Writes as much as the socket takes. The number of bytes, or -1.
 static ssize_t put(struct h4 *h, const uint8_t *p, size_t n)
 {
-	ssize_t w = send(h->fd, p, n, MSG_NOSIGNAL);
+	ssize_t w = h->socket ? send(h->fd, p, n, MSG_NOSIGNAL) : write(h->fd, p, n);
 	if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
 		return 0;
 	return w;
@@ -195,20 +197,26 @@ static int h4_open(struct bh_transport *t, struct bh_loop *loop, const char *pat
 		close(fd);
 		return -err;
 	}
-	struct h4 *h = calloc(1, sizeof *h);
-	if (!h) {
+	int rc = bh_h4_attach(t, loop, fd, true);
+	if (rc < 0)
 		close(fd);
+	return rc;
+}
+
+int bh_h4_attach(struct bh_transport *t, struct bh_loop *loop, int fd, bool socket)
+{
+	struct h4 *h = calloc(1, sizeof *h);
+	if (!h)
 		return -ENOMEM;
-	}
 	h->loop = loop;
 	h->fd = fd;
+	h->socket = socket;
 	t->impl = h;
 	int rc = bh_loop_fd(loop, fd, BH_IN, ready, t);
 	if (rc == 0)
 		rc = h->timer = bh_loop_timer(loop, bh_now_ns(), link_up, t);
 	if (rc < 0) {
 		bh_loop_fd(loop, fd, 0, NULL, NULL);
-		close(fd);
 		free(h);
 		return rc;
 	}

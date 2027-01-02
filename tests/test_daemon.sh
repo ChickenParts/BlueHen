@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: test_daemon.sh btsim bluehend bluehenctl
+# usage: test_daemon.sh btsim bluehend bluehenctl fd_exec
 # The daemon against the virtual controller, driven through bluehenctl.
 set -u
-btsim=$1 daemon=$2 ctl=$3
+btsim=$1 daemon=$2 ctl=$3 fd_exec=$4
 dir=test_daemon.$$
 mkdir -p "$dir" || exit 1
 sim=$dir/sim.sock
@@ -135,6 +135,48 @@ daemon_pid=
 wait $scan_pid 2>/dev/null
 scan_pid=
 expect "< 01 03 0c 00" "$(grep '^<' "$dir/trace.log" | tail -1)" "last command"
+
+# a channel handed over as a descriptor: used, and left reset
+"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --no-dbus --trace >"$dir/fd.log" 2>&1 &
+daemon_pid=$!
+wait_for 'powered=on' "$ctl" status
+expect 4 "$("$ctl" scan 2 | wc -l)" "devices over a descriptor"
+kill $daemon_pid
+wait $daemon_pid
+expect 0 $? "exit status with a descriptor"
+daemon_pid=
+expect "< 01 03 0c 00" "$(grep '^<' "$dir/fd.log" | tail -1)" "last command over a descriptor"
+
+# nobody can open it again: when it closes, the daemon ends
+"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/fd.log" 2>&1 &
+daemon_pid=$!
+wait_for 'powered=on' "$ctl" status
+kill $sim_pid
+wait $sim_pid 2>/dev/null
+sim_pid=
+# ends() waits for the daemon and expects it to have failed, saying why
+ends() {
+	n=0
+	while kill -0 $daemon_pid 2>/dev/null && [ $n -le 150 ]; do
+		n=$((n + 1))
+		sleep 0.1
+	done
+	if kill -0 $daemon_pid 2>/dev/null; then
+		fail "$1: the daemon goes on"
+		kill $daemon_pid
+	fi
+	wait $daemon_pid
+	expect 1 $? "$1: exit status"
+	daemon_pid=
+	grep -q "$2" "$dir/fd.log" || fail "$1: says $(cat "$dir/fd.log")"
+	[ -e "$BLUEHEN_CTL" ] && fail "$1: control socket left behind"
+}
+ends "channel closed" '^bluehend: fd:7: .*cannot be opened again; ending$'
+
+# and one that was never there
+"$daemon" --controller fd:9 --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/fd.log" 2>&1 9>&- &
+daemon_pid=$!
+ends "no such descriptor" '^bluehend: fd:9: .*; ending$'
 
 [ $fails -eq 0 ] || { echo "--- daemon log"; cat "$dir/daemon.log"; exit 1; }
 echo "test_daemon: ok"

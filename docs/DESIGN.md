@@ -143,6 +143,7 @@ A transport delivers whole HCI packets in both directions and reports "up", "dow
 
 1. **Linux**: the kernel's HCI user channel, which hands a whole controller to one process. Needs `CAP_NET_ADMIN`. **[check]**
 2. **H4 stream**: any descriptor carrying a type byte plus a packet. Used for serial controllers, the virtual controller, and third-party test peers.
+3. **Handed over** (`fd:N`): a channel another program opened and left as descriptor N, so that the daemon needs no privilege of its own. A socket that keeps packets apart carries one packet a read or write; a stream socket, FIFO or terminal carries H4 (a terminal is used as it was set up). It cannot be opened again: when it closes, or the controller on it will not start, the daemon ends with a failure status, and whoever started it hands over a new one. A datagram socket learns that the other end closed only when it next sends.
 
 A port adds its own by filling in one structure of function pointers, in its own tree if it prefers.
 
