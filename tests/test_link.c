@@ -1550,6 +1550,9 @@ static void a_by_address(void)
 	up(); // one that was not asked for, on its way out, is nobody's
 	conn(0, 0x40, A);
 	CHECK(bh_link_classic(&L, A) == NULL);
+	// it is kept without an address, and an event may name the address of all zeroes
+	static const uint8_t zero[6];
+	CHECK(bh_link_classic(&L, zero) == NULL);
 }
 
 int main(void)
