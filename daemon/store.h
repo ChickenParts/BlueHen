@@ -10,7 +10,7 @@
 // after that in which the old file could not be put back either.
 //
 // The files hold secrets. Nothing of them is reported or printed, and every buffer that
-// held one is wiped. The file system must offer owners, modes and hard links.
+// held one is wiped. The file system must offer owners and modes.
 #pragma once
 #include "bluehen/discovery.h"
 #include "bluehen/pairing.h"

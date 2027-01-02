@@ -207,7 +207,7 @@ Devices from before Bluetooth 2.1, including some old keyboards, can only pair w
 
 One file per bonded device, `DIR/<controller address>/<device address>-public` or `-random`, with `DIR` normally `/var/lib/bluehen`. A file holds both the classic and the Low Energy keys of its device. A controller without a public address has its one random address kept beside them in `own-address`.
 
-- Saving writes a temporary file (mode 0600), syncs it, keeps the old file under a second name, renames the new one over it and syncs the directory. If that last step fails the old file is put back. A crash or a full disk leaves the old record or the new one, and a pairing is reported as done only after the sync. The file system must offer owners, modes and hard links.
+- Saving writes a temporary file (mode 0600), syncs it, keeps the old file under a second name, renames the new one over it and syncs the directory. If that last step fails the old file is put back, where the file system has hard links. A crash or a full disk leaves the old record or the new one, and a pairing is reported as done only after the sync. The file system must offer owners and modes.
 - Loading distrusts what is there. The directories must be ours and writable by nobody else; a file must be a regular one, ours, closed to others, and exactly what we would have written. One that is not is named in the log, left where it is and ignored; saving that device again replaces it.
 - The format is our own text with a version in its first line and `end` as its last, so a cut file is never taken for a whole one.
 - Writing is done by the storage thread. Reading happens once, when the controller is known.

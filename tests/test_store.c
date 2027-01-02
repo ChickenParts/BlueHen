@@ -999,7 +999,7 @@ static void failures(void)
 		{ C_WRITE, 1, ENOSPC, false, false }, { C_WRITE, 2, ENOSPC, false, false },
 		{ C_WRITE, 1, EFBIG, false, false },  { C_SYNC, 1, ENOSPC, false, false },
 		{ C_SYNC, 1, EIO, false, false },     { C_CLOSE, 1, ENOSPC, false, false },
-		{ C_CLOSE, 1, EIO, false, false },    { C_LINK, 1, ENOSPC, false, false },
+		{ C_CLOSE, 1, EIO, false, false },
 		{ C_RENAME, 1, ENOSPC, false, false }, { C_SYNC, 2, EIO, false, false },
 		{ C_SYNC, 2, ENOSPC, false, false },
 	};
@@ -1062,6 +1062,25 @@ static void failures(void)
 	fail(C_SYNC, 2, EIO, 1);
 	fail(C_UNLINK, 3, EIO, 1); // after the two that clear the way
 	CHECK(save(s, &other) == -EIO && holds(s, &other) && count_files(at("again", CTL_DIR)) == 2);
+
+	// A file system without hard links, or an old file that is not ours to link to: saving
+	// works all the same. Only when the directory cannot be synced there is no way back:
+	// the old record is never lost for it, the new one is there and is shown.
+	static const int no_link[] = { EPERM, EOPNOTSUPP, EMLINK, ENOSPC, ENOSYS };
+	for (unsigned i = 0; i < sizeof no_link / sizeof *no_link; i++) {
+		const struct bh_record *was = i % 2 ? &new : &old, *is = i % 2 ? &old : &new;
+		arm();
+		CHECK(save(s, was) == 0);
+		arm();
+		fail(C_LINK, 1, no_link[i], 9);
+		CHECK(save(s, is) == 0 && holds(s, is));
+		CHECK(count_files(at("again", CTL_DIR)) == 2);
+		fail(C_SYNC, F.seen[C_SYNC] + 2, EIO, 1);
+		CHECK(save(s, was) == -EIO && holds(s, was));
+		CHECK(count_files(at("again", CTL_DIR)) == 2);
+	}
+	arm();
+	CHECK(save(s, &old) == 0);
 
 	// Removing: what is still there is still shown; what is gone is not, synced or not.
 	arm();

@@ -3,7 +3,8 @@
 // A file is replaced like this: the new text goes into ".NAME.tmp" and is synced, the old
 // file gets a second name ".NAME.old", the new one is renamed over it and the directory is
 // synced. Whatever stops us, NAME is the old file or the new one. The second name is there
-// to put the old one back if the directory cannot be synced.
+// to put the old one back if the directory cannot be synced; where there are no hard links
+// that is all that is lost.
 //
 // The loop's thread owns the records. The queue of changes is shared with the storage
 // thread: it takes them in order, and done() is called from the loop, woken by a pipe so
@@ -504,15 +505,13 @@ static int replace(struct bh_store *s, const char *name, size_t n, bool *changed
 	int closed = sys_close(s, fd);
 	if (!rc)
 		rc = closed;
-	bool had = false;
+	bool had = false, fresh = false; // the old file has its second name; there is none
 	if (!rc) {
-		rc = sys_link(s, name, old);
-		had = !rc;
-		if (rc == -ENOENT)
-			rc = 0;
-	}
-	if (!rc)
+		int linked = sys_link(s, name, old);
+		had = !linked;
+		fresh = linked == -ENOENT;
 		rc = sys_rename(s, tmp, name);
+	}
 	if (rc) {
 		sys_unlink(s, tmp);
 		if (had)
@@ -522,7 +521,7 @@ static int replace(struct bh_store *s, const char *name, size_t n, bool *changed
 	rc = sys_sync(s, s->dir);
 	if (rc) {
 		// The new file may not last, and the caller hears of a failure: back to the old one.
-		if (had ? sys_rename(s, old, name) : sys_unlink(s, name)) {
+		if (had ? sys_rename(s, old, name) : !fresh || sys_unlink(s, name)) {
 			*changed = true; // it cannot be taken back
 			if (had)
 				sys_unlink(s, old);
