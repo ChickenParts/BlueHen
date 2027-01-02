@@ -436,6 +436,12 @@ static bool length_ok(uint8_t op, size_t n)
 	}
 }
 
+// Whether the other side of this bearer may see the value of attribute h.
+static bool may_read(const struct bh_att *a, const struct bh_att_bearer *b, unsigned h)
+{
+	return !BH_BOUND(BH_B_ATT_NAME_HIDDEN, h == 3 && a->name_readable && !a->name_readable(a->name_ctx, b->handle));
+}
+
 // The requests that name a range of handles.
 static void in_range(struct bh_att *a, struct bh_att_bearer *b, const uint8_t *p, size_t n)
 {
@@ -461,6 +467,14 @@ static void in_range(struct bh_att *a, struct bh_att_bearer *b, const uint8_t *p
 		const uint8_t *v = value_of(a, h, tmp, &len);
 		if (op != FIND_INFO_REQ && type_of(h) != type)
 			continue;
+		// The name read by its type or looked for by its value: not for everyone.
+		if ((op == TYPE_REQ || op == FIND_VALUE_REQ) && !may_read(a, b, h)) {
+			if (b->rsp_len == head) {
+				refuse(b, op, (uint16_t)h, E_AUTHEN);
+				return;
+			}
+			break;
+		}
 		if (op == FIND_VALUE_REQ && (len != n - 7 || (len && memcmp(v, p + 7, len))))
 			continue;
 		uint8_t at[4];
@@ -529,6 +543,10 @@ static void serve(struct bh_att *a, struct bh_att_bearer *b, const uint8_t *p, s
 			refuse(b, op, h, E_HANDLE);
 			return;
 		}
+		if (!may_read(a, b, h)) {
+			refuse(b, op, h, E_AUTHEN);
+			return;
+		}
 		const uint8_t *v = value_of(a, h, tmp, &len);
 		if (BH_BOUND(BH_B_ATT_OFFSET, offset > len)) {
 			refuse(b, op, h, E_OFFSET);
@@ -548,6 +566,10 @@ static void serve(struct bh_att *a, struct bh_att_bearer *b, const uint8_t *p, s
 			uint16_t h = le16(p + at);
 			if (!handle_ok(h)) {
 				refuse(b, op, h, E_HANDLE);
+				return;
+			}
+			if (!may_read(a, b, h)) {
+				refuse(b, op, h, E_AUTHEN);
 				return;
 			}
 			const uint8_t *v = value_of(a, h, tmp, &len);
@@ -644,6 +666,12 @@ static void att_writable(void *arg, int ch)
 static const struct bh_chan_ops att_ops = { att_open, att_rx, att_closed, att_writable };
 
 // ---- the user ----
+void bh_att_guard_name(struct bh_att *a, bool (*readable)(void *ctx, uint16_t handle), void *ctx)
+{
+	a->name_readable = readable;
+	a->name_ctx = ctx;
+}
+
 void bh_att_set_name(struct bh_att *a, const char *name)
 {
 	size_t n = 0;

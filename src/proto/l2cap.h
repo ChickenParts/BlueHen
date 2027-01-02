@@ -93,6 +93,8 @@ struct bh_l2cap {
 	unsigned turn; // which channel is told first that it can send
 	bool flushing;
 	struct bh_l2cap_stats st;
+	void (*unencrypted)(void *ctx, uint16_t handle);
+	void *unencrypted_ctx;
 	struct bh_l2cap_server servers[BH_L2CAP_SERVERS + BH_L2CAP_FIXED];
 	struct bh_l2cap_link link[BH_CONN_MAX];
 	// dynamic channels, then each link's fixed ones
@@ -107,6 +109,10 @@ int bh_l2cap_fixed(struct bh_l2cap *, uint16_t cid, const struct bh_chan_ops *, 
 // Serve a classic PSM. Whatever `need_encryption` says, only SDP's is reachable on an
 // unencrypted link. 0, -BH_E_INVAL (not a PSM), -BH_E_EXIST or -BH_E_NOBUFS.
 int bh_l2cap_listen(struct bh_l2cap *, uint16_t psm, bool need_encryption, const struct bh_chan_ops *, void *arg);
+// `told` hears of every request for a service other than SDP on a classic link that is
+// not encrypted (refused as it is): GAP has such a link ended (Vol 3 Part C 5.2.2.2),
+// which is the owner's to do. NULL, as after init: nobody.
+void bh_l2cap_on_unencrypted(struct bh_l2cap *, void (*told)(void *ctx, uint16_t handle), void *ctx);
 // Open a channel on a classic link: the channel (> 0), -BH_E_NOENT (no such link),
 // -BH_E_INVAL (an LE link, not a PSM, or not SDP on an unencrypted link) or
 // -BH_E_NOBUFS (no channel left for this link).

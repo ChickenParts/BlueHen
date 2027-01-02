@@ -1171,6 +1171,67 @@ static void t_expiry(void)
 	CHECK(!hand(3, false));
 }
 
+// The owner's devices: put into the table, changed, and an address on the air shown
+// under another one.
+static void edit_bonded(void *ctx, struct bh_device *d)
+{
+	d->bonded = *(bool *)ctx;
+	d->le = true;
+	d->addr[0] ^= 0xFF; // which device it is cannot be edited
+	d->random = !d->random;
+}
+static void t_put(void)
+{
+	listening();
+	const uint8_t a[6] = { 9, 0x00, 0x33, 0x44, 0x55, 0x66 };
+	bool bonded = true;
+	CHECK(bh_disc_put(&D, a, true, edit_bonded, &bonded, now) == 0);
+	CHECK(devices() == 1 && n_added == 1 && hand(9, true) && hand(9, true)->bonded && hand(9, true)->le);
+	CHECK(bh_disc_put(&D, a, true, edit_bonded, &bonded, now) == 0); // told again, even if nothing differs
+	CHECK(devices() == 1 && n_added == 1 && n_changed == 1);
+	run_for(BH_DEVICE_TTL_NS + SEC);
+	CHECK(hand(9, true)); // bonded: it stays
+	bonded = false;
+	CHECK(bh_disc_put(&D, a, true, edit_bonded, &bonded, now) == 0);
+	run_for(BH_DEVICE_TTL_NS - SEC);
+	CHECK(hand(9, true)); // from now on it ages, not from when it was last heard
+	run_for(2 * SEC);
+	CHECK(!hand(9, true));
+	for (uint32_t i = 0; i < BH_DEVICES_MAX; i++)
+		adv_from(100 + i, 0, -50, NULL, 0);
+	for (unsigned i = 0; i < BH_DEVICES_MAX; i++)
+		D.entries[i].d.bonded = true;
+	CHECK(bh_disc_put(&D, a, true, edit_bonded, &bonded, now) == -BH_E_NOBUFS);
+}
+
+static uint8_t shown_as[6] = { 0x77, 0x22, 0x33, 0x44, 0x55, 0x66 };
+static bool on_identity(void *ctx, uint8_t addr[6], bool *random)
+{
+	(void)ctx;
+	if (addr[0] == 2)
+		return false; // not known yet: not shown
+	if (addr[0] == 1) {
+		memcpy(addr, shown_as, 6);
+		*random = false;
+	}
+	return true;
+}
+static void t_identity(void)
+{
+	two_le();
+	const struct bh_disc_io io = { .device = on_device, .random = on_random, .heard = on_heard,
+				       .identity = on_identity };
+	bh_disc_init(&D, &H, &io);
+	CHECK(bh_disc_start(&D, false, true, now) == 0);
+	run_for(SEC);
+	struct bh_device *d = bh_disc_find(&D, shown_as, false);
+	CHECK(d && !strcmp(d->name, "Keyboard"));
+	const uint8_t one[6] = { 1, 0x22, 0x33, 0x44, 0x55, 0x66 }, two[6] = { 2, 0x22, 0x33, 0x44, 0x55, 0x66 };
+	CHECK(!bh_disc_find(&D, one, true) && !bh_disc_find(&D, two, false));
+	// whoever waits for a device hears the address that is on the air
+	CHECK(heard_from(1) && heard_from(2) && !heard_from(0x77));
+}
+
 int main(void)
 {
 	t_both();
@@ -1190,5 +1251,7 @@ int main(void)
 	t_events();
 	t_table();
 	t_expiry();
+	t_put();
+	t_identity();
 	return check_done();
 }

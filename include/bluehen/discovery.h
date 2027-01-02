@@ -43,6 +43,11 @@ struct bh_disc_io {
 	// called while paused, nor for scan responses. May call bh_disc_pause(). NULL: nobody
 	// wants to know.
 	void (*heard)(void *ctx, const uint8_t addr[6], bool random, bool connectable, int8_t rssi);
+	// Under which address what was heard from an LE device goes into the table: the
+	// owner may replace a private address by the identity it stands for. False: leave
+	// this report out of the table (the owner does not know yet). heard() is told the
+	// address on the air all the same. Must not call into this bh_disc. NULL: as heard.
+	bool (*identity)(void *ctx, uint8_t addr[6], bool *random);
 };
 
 struct bh_disc_entry {
@@ -106,3 +111,9 @@ uint64_t bh_disc_next(const struct bh_disc *); // absolute ns, UINT64_MAX = noth
 void bh_disc_each(struct bh_disc *, void (*fn)(void *, const struct bh_device *), void *ctx);
 struct bh_device *bh_disc_find(struct bh_disc *, const uint8_t addr[6], bool random);
 int bh_disc_remove(struct bh_disc *, const uint8_t addr[6], bool random); // 0 or -BH_E_NOENT
+// The owner's knowledge of a device, such as a bonded one that has not been heard: the
+// entry is made if there is none, edit() changes it (not its address), and it is
+// reported, ADDED or CHANGED. One that is neither bonded nor connected after that ages
+// from now. 0 or -BH_E_NOBUFS (the table is full of bonded and connected devices).
+int bh_disc_put(struct bh_disc *, const uint8_t addr[6], bool random, void (*edit)(void *ctx, struct bh_device *),
+		void *ctx, uint64_t now);

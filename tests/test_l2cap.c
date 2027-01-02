@@ -512,6 +512,33 @@ static void t_refused(void)
 }
 
 // ---- who may reach what ----
+static int n_unencrypted;
+static void on_unencrypted(void *ctx, uint16_t handle)
+{
+	CHECK(ctx == &n_unencrypted && handle == CH);
+	n_unencrypted++;
+}
+// GAP (Vol 3 Part C 5.2.2.2) has such a link ended: the owner hears of every request
+// for a service other than SDP on a link that is not encrypted.
+static void t_unencrypted_told(void)
+{
+	with_classic();
+	CHECK(bh_l2cap_listen(&C, BH_PSM_SDP, false, &OPS, NULL) == 0);
+	CHECK(bh_l2cap_listen(&C, 0x0011, false, &OPS, NULL) == 0);
+	bh_l2cap_on_unencrypted(&C, on_unencrypted, &n_unencrypted);
+	n_unencrypted = 0;
+	CHECK(peer_connects(CH, BH_PSM_SDP, 0x50) != 0 && n_unencrypted == 0);
+	SIG(CH, CONN_REQ, 3, W(0x0011), W(0x51));
+	expect(CH, CONN_RSP);
+	CHECK(n_unencrypted == 1);
+	SIG(CH, CONN_REQ, 4, W(0x0033), W(0x52)); // also one we do not serve
+	expect(CH, CONN_RSP);
+	CHECK(n_unencrypted == 2);
+	rig_encrypt(CH);
+	forget();
+	CHECK(peer_connects(CH, 0x0011, 0x53) != 0 && n_unencrypted == 2);
+}
+
 static void t_security(void)
 {
 	with_classic();
@@ -1640,6 +1667,7 @@ int main(void)
 	t_outgoing();
 	t_refused();
 	t_security();
+	t_unencrypted_told();
 	t_channel_numbers();
 	t_config_options();
 	t_config_pieces();

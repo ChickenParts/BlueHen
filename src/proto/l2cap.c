@@ -403,14 +403,20 @@ static void conn_req(struct bh_l2cap *l, struct bh_l2cap_link *lk, uint8_t ident
 		return;
 	}
 	const struct bh_l2cap_server *s = server(l, psm, false);
+	bool told = BH_BOUND(BH_B_L2_UNENCRYPTED_TOLD, psm != BH_PSM_SDP && !encrypted(l, lk)) && l->unencrypted;
+	uint16_t handle = lk->handle;
 	if (BH_BOUND(BH_B_L2_CONN_NOPSM, !s)) {
 		conn_answer(l, lk, ident, 0, scid, CONN_NO_PSM);
+		if (told)
+			l->unencrypted(l->unencrypted_ctx, handle);
 		return;
 	}
 	if (!s)
 		return; // a mutated build may get here
 	if (BH_BOUND(BH_B_L2_CONN_SECURITY, (psm != BH_PSM_SDP || s->need_encryption) && !encrypted(l, lk))) {
 		conn_answer(l, lk, ident, 0, scid, CONN_SECURITY);
+		if (told)
+			l->unencrypted(l->unencrypted_ctx, handle);
 		return;
 	}
 	struct bh_l2cap_chan *c = chan_new(l, li);
@@ -1094,6 +1100,12 @@ int bh_l2cap_fixed(struct bh_l2cap *l, uint16_t cid, const struct bh_chan_ops *o
 	if (BH_BOUND(BH_B_L2_FIXED_DUP, server(l, cid, true) != NULL))
 		return -BH_E_EXIST;
 	return serve(l, cid, true, false, ops, arg);
+}
+
+void bh_l2cap_on_unencrypted(struct bh_l2cap *l, void (*told)(void *ctx, uint16_t handle), void *ctx)
+{
+	l->unencrypted = told;
+	l->unencrypted_ctx = ctx;
 }
 
 int bh_l2cap_listen(struct bh_l2cap *l, uint16_t psm, bool need_encryption, const struct bh_chan_ops *ops, void *arg)

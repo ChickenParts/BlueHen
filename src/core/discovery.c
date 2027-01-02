@@ -473,9 +473,13 @@ static void classic_heard(struct bh_disc *d, const uint8_t *addr, const uint8_t 
 static void to_table(struct bh_disc *d, uint8_t addr_type, const uint8_t *addr, const uint8_t *data, size_t len,
 		     int rssi)
 {
-	bool added;
+	bool added, random = addr_type & 1;
 	// Address types 1 and 3 are random ones, 0 and 2 public (identity) ones.
-	struct bh_disc_entry *e = heard(d, addr, addr_type & 1, &added);
+	uint8_t as[6];
+	memcpy(as, addr, 6);
+	if (d->io.identity && !d->io.identity(d->io.ctx, as, &random))
+		return;
+	struct bh_disc_entry *e = heard(d, as, random, &added);
 	if (!e)
 		return;
 	bool changed = !e->d.le;
@@ -661,5 +665,22 @@ int bh_disc_remove(struct bh_disc *d, const uint8_t addr[6], bool random)
 		return -BH_E_NOENT;
 	report(d, &e->d, BH_DEV_REMOVED);
 	e->used = false;
+	return 0;
+}
+
+int bh_disc_put(struct bh_disc *d, const uint8_t addr[6], bool random, void (*edit)(void *ctx, struct bh_device *),
+		void *ctx, uint64_t now)
+{
+	d->now = now;
+	bool added;
+	uint8_t a[6];
+	memcpy(a, addr, 6); // it may be part of an entry that edit() changes
+	struct bh_disc_entry *e = heard(d, a, random, &added);
+	if (!e)
+		return -BH_E_NOBUFS;
+	edit(ctx, &e->d);
+	memcpy(e->d.addr, a, 6);
+	e->d.random = random;
+	report(d, &e->d, added ? BH_DEV_ADDED : BH_DEV_CHANGED);
 	return 0;
 }

@@ -905,6 +905,37 @@ static void server_name(void)
 	CHECK(p && p->handle == LE2 && p->len == 3);
 }
 
+// Whether our name may be read is the owner's to say (GAP, Vol 3 Part C 12.1).
+static bool name_open;
+static int name_asked;
+static bool name_guard(void *ctx, uint16_t handle)
+{
+	CHECK(ctx == &name_open && handle == LEH);
+	name_asked++;
+	return name_open;
+}
+static void server_name_guarded(void)
+{
+	serving();
+	bh_att_guard_name(&A, name_guard, &name_open);
+	name_open = false;
+	name_asked = 0;
+	// Insufficient Authentication, however it is asked for
+	CHECK(REFUSES(3, 0x05, 0x0A, W(3)));
+	CHECK(REFUSES(3, 0x05, 0x0C, W(3), W(1)));
+	CHECK(REFUSES(3, 0x05, 0x0E, W(5), W(3)));
+	CHECK(REFUSES(3, 0x05, 0x08, W(1), 0xFF, 0xFF, W(0x2A00)));
+	CHECK(REFUSES(3, 0x05, 0x06, W(1), 0xFF, 0xFF, W(0x2A00), 'B', 'l', 'u', 'e', 'H', 'e', 'n', ' ', 't', 'e', 's',
+		      't'));
+	CHECK(name_asked == 5);
+	// everything else is as it was
+	CHECK(ASKED(Q(0x0A, W(5)), 0x0B, W(OUR_LOOK)));
+	CHECK(ASKED(Q(0x08, W(1), 0xFF, 0xFF, W(0x2A01)), 0x09, 4, W(5), W(OUR_LOOK)));
+	CHECK(name_asked == 5);
+	name_open = true;
+	CHECK(ASKED(Q(0x0A, W(3)), 0x0B, 'B', 'l', 'u', 'e', 'H', 'e', 'n', ' ', 't', 'e', 's', 't'));
+}
+
 int main(void)
 {
 	client_browse();
@@ -924,5 +955,6 @@ int main(void)
 	server_lengths();
 	server_mtu();
 	server_name();
+	server_name_guarded();
 	return check_done();
 }

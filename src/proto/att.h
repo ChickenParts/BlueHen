@@ -57,6 +57,8 @@ struct bh_att {
 	uint16_t appearance;
 	uint16_t name_len;
 	char name[BH_NAME_MAX + 1];
+	bool (*name_readable)(void *ctx, uint16_t handle);
+	void *name_ctx;
 	struct bh_att_bearer bearer[BH_CONN_MAX];
 	struct bh_att_job job[BH_CONN_MAX + 1]; // one more: done() may start the next
 };
@@ -64,6 +66,10 @@ struct bh_att {
 // Takes the fixed channel BH_CID_ATT. `name` (NULL: "") and `appearance` are what our
 // server says of us.
 void bh_att_init(struct bh_att *, struct bh_l2cap *, struct bh_links *, const char *name, uint16_t appearance);
+// GAP has our name kept from unauthenticated devices while we are not discoverable
+// (Vol 3 Part C 12.1): `readable` says whether the other side of this link may read it,
+// and is asked each time. No: Insufficient Authentication. NULL, as after init: anyone.
+void bh_att_guard_name(struct bh_att *, bool (*readable)(void *ctx, uint16_t handle), void *ctx);
 // Our name from now on, cleaned and cut to BH_NAME_MAX bytes.
 void bh_att_set_name(struct bh_att *, const char *name);
 // Ask the device on this LE link what it offers; done() follows, never from inside this
