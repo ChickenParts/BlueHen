@@ -1262,7 +1262,25 @@ static void t_knobs(void)
 	CHECK(KEYTYPE == 0x04);
 }
 
-static void encrypt(int d, uint8_t on) { CMD(d, ENCRYPT, (uint8_t)H[d], (uint8_t)(H[d] >> 8), on); }
+static void encrypt(int d, uint8_t on)
+{
+	CMD(d, ENCRYPT, (uint8_t)H[d], (uint8_t)(H[d] >> 8), on);
+}
+// A key from a PIN never gives AES-CCM, whatever else both sides have switched on.
+static void t_pin_encrypts_with_e0(void)
+{
+	setup_classic();
+	D[1].s.cfg.legacy_pin = true;
+	to_pin();
+	pin_reply(0, 1, "1234", 4);
+	settle();
+	pin_reply(1, 0, "1234", 4);
+	settle();
+	clear();
+	encrypt(0, 1);
+	settle();
+	CHECK(ev(0, 0x08)[0] == 0 && ev(0, 0x08)[3] == 1 && ev(1, 0x08)[3] == 1);
+}
 static int key_size(int d)
 {
 	clear();
@@ -1538,6 +1556,7 @@ int main(void)
 	t_link_key();
 	t_pin();
 	t_knobs();
+	t_pin_encrypts_with_e0();
 	t_encrypt();
 	t_lmp_timeout();
 	t_pairing_cut();

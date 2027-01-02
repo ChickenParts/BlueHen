@@ -84,9 +84,18 @@ static void make_key(struct btsim_link *l)
 	}
 }
 
+static bool simple_pairing(const struct btsim_link *l)
+{
+	for (unsigned side = 0; side < 2; side++)
+		if (!l->end[side]->ssp_mode || l->end[side]->cfg.legacy_pin)
+			return false;
+	return true;
+}
+
+// A part of Simple Pairing: not for those who pair with a PIN.
 static bool secure_connections(const struct btsim_link *l)
 {
-	return l->end[0]->sc_host && l->end[1]->sc_host;
+	return simple_pairing(l) && l->end[0]->sc_host && l->end[1]->sc_host;
 }
 
 // 7.7.24: both hosts get the new key.
@@ -211,14 +220,6 @@ static void link_key_reply(struct btsim *s, uint16_t op, const uint8_t *a) // 7.
 		l->authed = true;
 		auth_complete(l, ST_OK, s->now);
 	}
-}
-
-static bool simple_pairing(const struct btsim_link *l)
-{
-	for (unsigned side = 0; side < 2; side++)
-		if (!l->end[side]->ssp_mode || l->end[side]->cfg.legacy_pin)
-			return false;
-	return true;
 }
 
 static void link_key_negative(struct btsim *s, uint16_t op, const uint8_t *a) // 7.1.11
