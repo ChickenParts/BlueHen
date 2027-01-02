@@ -1418,6 +1418,25 @@ static void t_remove(bool le)
 	CHECK(!find(A, p->addr, &d));
 }
 
+// Removed, with the controller switched off, while its bond is still being written.
+static void t_remove_while_saving(void)
+{
+	world(true);
+	discover(A);
+	A->hold_disk = true;
+	struct res p = { 0 }, r = { 0 };
+	CHECK(pair_start(A, C1->addr, &p) == 0);
+	run(30 * SEC);
+	CHECK(bh_service_power(A->s, false) == 0);
+	run(SEC);
+	CHECK(remove_start(A, C1->addr, &r) == 0);
+	run(SEC);
+	CHECK(r.n == 0);
+	A->hold_disk = false;
+	run(SEC);
+	CHECK(ok(&p) && ok(&r) && !saved(A, C1->addr, false));
+}
+
 static void t_visible(void)
 {
 	world(true);
@@ -2409,9 +2428,294 @@ static int le_now;
 		call;                                                                                                \
 	} while (0)
 
+// ---- everything in any order ----
+// Two computers, headphones and a keyboard, and whatever may happen to them, at random.
+// A seed fixes the whole order; a failure names it. "test_device v SEED N" runs N orders
+// from SEED.
+#ifndef BH_TEST_ORDERS
+#define BH_TEST_ORDERS 40
+#endif
+static uint64_t rnd_state;
+static unsigned rnd(unsigned n)
+{
+	rnd_state ^= rnd_state << 13;
+	rnd_state ^= rnd_state >> 7;
+	rnd_state ^= rnd_state << 17;
+	return (unsigned)(rnd_state % n);
+}
+#define REQUESTS 128
+static struct res asked_for[REQUESTS];
+static bool is_pair[REQUESTS];
+static unsigned n_asked;
+
+static struct bh_device listed[32];
+static unsigned n_listed_all;
+static void list_one(void *ctx, const struct bh_device *d)
+{
+	(void)ctx;
+	if (n_listed_all < 32)
+		listed[n_listed_all++] = *d;
+}
+static void list(struct box *b)
+{
+	n_listed_all = 0;
+	bh_service_each(b->s, list_one, NULL);
+}
+
+static void request(struct box *b)
+{
+	list(b);
+	if (!n_listed_all || n_asked >= REQUESTS)
+		return;
+	struct bh_device d = listed[rnd(n_listed_all)];
+	struct res *r = &asked_for[n_asked];
+	*r = (struct res){ 0 };
+	int rc = 0;
+	bool pair = false;
+	switch (rnd(9)) {
+	case 0:
+	case 1:
+		pair = true;
+		rc = bh_dev_pair(b->s, &d, &b->asker, on_res, r);
+		break;
+	case 2: rc = bh_dev_connect(b->s, &d, on_res, r); break;
+	case 3: rc = bh_dev_disconnect(b->s, &d, on_res, r); break;
+	case 4: rc = bh_dev_remove(b->s, &d, on_res, r); break;
+	case 5: rc = bh_dev_set(b->s, &d, rnd(2) ? "a name" : NULL, (int)rnd(3) - 1, rnd(4) ? 0 : 1, on_res, r); break;
+	case 6: bh_dev_cancel_pair(b->s, &d); return;
+	case 7: bh_dev_set(b->s, &d, NULL, 1, 0, NULL, NULL); return;
+	default: bh_dev_answer(b->s, &d, rnd(2), rnd(1000000)); return;
+	}
+	CHECK(r->n == 0);
+	if (!rc) {
+		is_pair[n_asked] = pair;
+		n_asked++;
+	}
+}
+
+static void happen(unsigned *powered_off)
+{
+	struct box *b = rnd(5) ? A : Z;
+	struct peer *p = rnd(2) ? C1 : K;
+	switch (rnd(24)) {
+	case 0:
+	case 1:
+	case 2:
+	case 3:
+	case 4:
+	case 5:
+		if (b->s)
+			request(b);
+		break;
+	case 6: bh_service_discover(b->s, &scanner, true, true); break;
+	case 7: bh_service_undiscover(b->s, &scanner); break;
+	case 8: bh_service_visible(b->s, rnd(2), rnd(3), rnd(40)); break;
+	case 9:
+		bh_service_power(b->s, *powered_off & (b == A ? 1 : 2));
+		*powered_off ^= b == A ? 1 : 2;
+		break;
+	case 10:
+		if (b->port)
+			b->port->cb.lost(b->port->cb.ctx);
+		break;
+	case 11:
+		b->unplugged = !b->unplugged;
+		if (b->unplugged && b->port)
+			b->port->cb.gone(b->port->cb.ctx);
+		break;
+	case 12: disk_full = !disk_full; break;
+	case 13: disk_keeps = !disk_keeps; break;
+	case 14: b->hold_disk = !b->hold_disk; break;
+	case 15:
+		if (p->hci.state == BH_HCI_DOWN) {
+			peer_on(p);
+		} else {
+			peer_off(p);
+		}
+		break;
+	case 16:
+		if (rnd(2))
+			btsim_air_cut(&air, &A->sim, &p->sim);
+		else
+			btsim_air_restore(&air, &A->sim, &p->sim);
+		break;
+	case 17: forget_bonds(p); break;
+	case 18:
+		p->mute = !rnd(3);
+		p->refuse = !rnd(4);
+		p->drop_links = !rnd(6);
+		p->cap = rnd(2) ? BH_IO_NONE : BH_IO_DISPLAY_YESNO;
+		if (p->hci.state == BH_HCI_READY)
+			peer_ready(p);
+		break;
+	case 19: b->answer = (int)rnd(3); break;
+	case 20: // the device calls, and may ask to pair
+		if (C1->hci.state == BH_HCI_READY && !C1->handle)
+			bh_link_connect(&C1->links, BH_CLASSIC, A->cfg.addr, false, now);
+		else if (C1->handle && rnd(2))
+			bh_ssp_pair(&C1->ssp, C1->handle, C1->cap, now);
+		break;
+	case 21: // and may ask for a channel, encrypted or not
+		if (C1->hci.state == BH_HCI_READY && C1->handle) {
+			const uint8_t req[12] = { 8, 0, 1, 0, 2, 7, 4, 0, 0x11, 0, 0x70, 0 };
+			const struct bh_link *l = bh_link_find(&C1->links, C1->handle);
+			struct box *to = l && !memcmp(l->addr, Z->cfg.addr, 6) ? Z : A;
+			// (not over a link that only one end still believes in, nor out of range)
+			bool both = false;
+			for (unsigned i = 0; i < BTSIM_MAX_CONN; i++) {
+				const struct btsim_link *s = to->sim.conn[i].used ? to->sim.conn[i].link : NULL;
+				both |= s && (s->end[0] == &C1->sim || s->end[1] == &C1->sim);
+			}
+			bool plain = l && !l->encrypted && both && !air.cut[to->sim.air_index][C1->sim.air_index] &&
+				     !to->unplugged && bh_service_adapter(to->s) && bh_service_adapter(to->s)->powered;
+			bh_hci_acl_send(&C1->hci, C1->handle, req, sizeof req);
+			if (plain) { // it gets no channel: the link is ended, unless encrypted first
+				run(3 * SEC);
+				l = C1->handle ? bh_link_find(&C1->links, C1->handle) : NULL;
+				CHECK(!l || l->encrypted);
+			}
+		}
+		break;
+	case 22:
+		if (!rnd(3)) {
+			b->unplugged = false;
+			daemon_restart(b);
+			*powered_off &= b == A ? ~1u : ~2u;
+		}
+		break;
+	default: run(rnd(100) * SEC); break;
+	}
+}
+
+static void invariants(unsigned *powered_off)
+{
+	(void)powered_off;
+	unsigned pairs = 0;
+	for (unsigned i = 0; i < n_asked; i++) {
+		CHECK(asked_for[i].n <= 1);
+		pairs += is_pair[i] && !asked_for[i].n;
+	}
+	CHECK(pairs <= 2); // one for each computer
+	for (unsigned i = 0; i < 2; i++) {
+		struct box *b = &box[i];
+		CHECK(b->connected_while_scanning == 0);
+		if (b->hold_disk || !bh_service_adapter(b->s))
+			continue;
+		// nothing is called bonded that is not on disk
+		list(b);
+		unsigned connected_n = 0, encrypted_n = 0;
+		for (unsigned k = 0; k < n_listed_all; k++) {
+			const struct bh_device *d = &listed[k];
+			struct bh_dev_info inf;
+			CHECK(bh_dev_info(b->s, d, &inf) == 0);
+			if (inf.bonded)
+				CHECK(saved(b, d->addr, d->random));
+			connected_n += inf.connected;
+		}
+		for (unsigned k = 0; k < BTSIM_MAX_CONN; k++)
+			encrypted_n += b->sim.conn[k].used && b->sim.conn[k].link && b->sim.conn[k].link->encrypted;
+		// connected means encrypted (the other end's news may still be on the way)
+		CHECK(connected_n <= encrypted_n || b->q.head != b->q.tail || b->sim.in_n);
+	}
+}
+
+// With nothing asked for any more, discovery is not left paused.
+static void quiet_down(void)
+{
+	disk_full = disk_keeps = false;
+	A->hold_disk = Z->hold_disk = false;
+	run(150 * SEC);
+	for (unsigned i = 0; i < 2; i++) {
+		struct box *b = &box[i];
+		if (bh_service_adapter(b->s) && bh_service_adapter(b->s)->powered)
+			UNTIL(!b->s->disc.paused, 150 * SEC);
+		CHECK(!bh_service_adapter(b->s) || !bh_service_adapter(b->s)->powered || !b->s->disc.paused);
+		CHECK(bh_service_saving(b->s) == 0);
+	}
+	for (unsigned i = 0; i < n_asked; i++)
+		CHECK(asked_for[i].n == 1);
+}
+
+static void t_any_order(uint64_t seed, unsigned orders)
+{
+	for (unsigned o = 0; o < orders; o++) {
+		int before = fails;
+		rnd_state = (seed + o) * UINT64_C(0x9E3779B97F4A7C15) | 1;
+		world(rnd(4) != 0);
+		daemon_start(Z);
+		set_asker(Z, 1, BH_IO_DISPLAY_YESNO);
+		bh_service_asker(Z->s, &Z->asker);
+		appear(K);
+		bh_service_visible(Z->s, true, true, 0);
+		discover(A);
+		n_asked = 0;
+		unsigned off = 0;
+		for (unsigned step_n = 0; step_n < 40 && fails == before; step_n++) {
+			happen(&off);
+			if (rnd(3))
+				run(rnd(3000) * MS);
+			else
+				run(rnd(20) * MS);
+			invariants(&off);
+		}
+		quiet_down();
+		invariants(&off);
+		// and then all is well: pair, restart, connect
+		for (unsigned i = 0; i < 2; i++) {
+			box[i].unplugged = false;
+			if (off & (1u << i))
+				bh_service_power(box[i].s, true);
+		}
+		btsim_air_restore(&air, &A->sim, &C1->sim);
+		btsim_air_restore(&air, &A->sim, &K->sim);
+		daemon_restart(A);
+		peer_off(C1);
+		forget_bonds(C1);
+		C1->mute = C1->refuse = C1->drop_links = false;
+		peer_on(C1);
+		set_asker(A, 1, BH_IO_DISPLAY_YESNO);
+		bh_service_asker(A->s, &A->asker);
+		run(30 * SEC);
+		// (a controller without a public address has LE only)
+		struct peer *t = A->cfg.no_public_addr ? K : C1;
+		if (t == K) {
+			peer_off(K);
+			forget_bonds(K);
+			K->mute = K->refuse = K->drop_links = false;
+			K->cap = BH_IO_NONE;
+			K->advertise = true;
+			peer_on(K);
+		}
+		bh_service_discover(A->s, &scanner, true, true);
+		run(15 * SEC);
+		struct bh_device d;
+		if (find(A, t->addr, &d)) {
+			bh_dev_set(A->s, &d, NULL, -1, 0, NULL, NULL);
+			bh_dev_remove(A->s, &d, NULL, NULL);
+			run(20 * SEC);
+		}
+		CHECK(find(A, t->addr, &d));
+		pair_ok(A, t->addr);
+		daemon_restart(A);
+		run(30 * SEC); // the other end notices that the link is gone
+		struct res r = { 0 };
+		CHECK(connect_start(A, t->addr, &r) == 0);
+		UNTIL(r.n, 60 * SEC);
+		if (!ok(&r))
+			printf("connect: n %d err %d result %d\n", r.n, r.err, r.result);
+		CHECK(ok(&r));
+		world_end();
+		for (unsigned i = 0; i < n_asked; i++)
+			CHECK(asked_for[i].n == 1);
+		if (fails != before) {
+			printf("t_any_order: seed %llu failed\n", (unsigned long long)(seed + o));
+			break;
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
-	(void)argv;
 	verbose = argc > 1;
 	disk = bh_store_posix;
 	disk.write_fd = t_write;
@@ -2419,6 +2723,11 @@ int main(int argc, char **argv)
 	disk.sync_fd = t_sync;
 	bh_transport_register(&sim_ops);
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if (argc > 3) {
+		t_any_order(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0));
+		world_end();
+		return check_done();
+	}
 	for (int le = 0; le < 2; le++) {
 		le_now = le;
 		T(t_pair(le));
@@ -2441,6 +2750,7 @@ int main(int argc, char **argv)
 	T(t_goodbye());
 	T(t_forgot_calls());
 	T(t_block_unbonded());
+	T(t_remove_while_saving());
 	T(t_visible());
 	T(t_connectable());
 	T(t_one_at_a_time());
@@ -2469,6 +2779,7 @@ int main(int argc, char **argv)
 	T(t_gatt_name());
 	T(t_shutdown_busy());
 	T(t_chain());
+	T(t_any_order(1, BH_TEST_ORDERS));
 	world_end();
 	return check_done();
 }

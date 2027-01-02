@@ -1439,9 +1439,13 @@ void bh_dm_pump(struct bh_dm *m)
 	struct bh_service *sv = m->sv;
 	uint64_t now = bh_now_ns();
 	m->retry_at = 0;
-	if (m->in_ask || !m->ready || m->ended)
+	if (m->in_ask || m->ended)
 		return;
 	bh_wipe(&m->view, sizeof m->view); // the pairing code keeps no pointer to it
+	if (!m->ready) { // what waits for the key store goes on without the controller
+		progress_ops(m);
+		return;
+	}
 	if (m->need_own && m->have_own && !m->own_set)
 		m->own_set = !bh_link_own_address(&m->links, m->own);
 	if (m->visible_until && BH_BOUND(BH_B_DEV_VISIBLE_END, now >= m->visible_until)) {
