@@ -6,7 +6,7 @@ Status: early. It finds classic and LE devices and offers them through a command
 
 ## Build
 
-CMake, Ninja and a C23 compiler; libdbus for the D-Bus front end.
+CMake, Ninja and a C23 compiler; OpenSSL 3 (libcrypto), which the protocol code itself does not use; libdbus for the D-Bus front end.
 
     cmake --preset debug
     ninja -C build check    # tests, with address and undefined-behavior sanitizers
