@@ -50,6 +50,7 @@ static struct {
 	void (*state)(enum bh_hci_state);
 	void (*down)(uint16_t handle);
 	void (*encrypted)(const struct bh_link *, int status);
+	void (*ltk)(const struct bh_link *, const uint8_t rand[8], uint16_t ediv); // NULL: no key
 } HOOK;
 
 static void rig_feed(const void *pkt, size_t len)
@@ -298,8 +299,16 @@ static void rig_encrypted(void *ctx, const struct bh_link *l, int status)
 	if (HOOK.encrypted)
 		HOOK.encrypted(l, status);
 }
+static void rig_ltk(void *ctx, const struct bh_link *l, const uint8_t rand[8], uint16_t ediv)
+{
+	(void)ctx;
+	if (HOOK.ltk)
+		HOOK.ltk(l, rand, ediv);
+	else
+		bh_link_ltk_reply(&L, l->handle, NULL);
+}
 static const struct bh_link_io rig_lio = { .up = rig_up, .down = rig_down, .accept = rig_accept, .acl = rig_link_acl,
-					   .encrypted = rig_encrypted };
+					   .encrypted = rig_encrypted, .ltk_wanted = rig_ltk };
 
 static void rig_boot(void)
 {
@@ -316,7 +325,7 @@ static void rig_boot(void)
 }
 
 // ---- links, as the controller reports them ----
-static void rig_classic(uint16_t h)
+[[maybe_unused]] static void rig_classic(uint16_t h)
 {
 	uint8_t q[10] = { (uint8_t)h, 2, 3, 4, 5, 6, 0x04, 0x04, 0x24, 1 }; // 7.7.4
 	rig_event(BH_EV_CONNECTION_REQUEST, q, sizeof q);

@@ -132,6 +132,17 @@
 #ifndef BH_PAIR_DRAIN_NS
 #define BH_PAIR_DRAIN_NS UINT64_C(5000000000) // after our refusal the controller ends it by then
 #endif
+// LE pairing (smp.h): how many peers are remembered to have failed, and how long the
+// longest of the doubling waits is (Core 6.0 Vol 3 Part H 2.3.6).
+#ifndef BH_SMP_ATTEMPTS
+#define BH_SMP_ATTEMPTS 16u
+#endif
+#ifndef BH_SMP_WAIT_MAX_NS
+#define BH_SMP_WAIT_MAX_NS UINT64_C(64000000000)
+#endif
+#ifndef BH_SMP_TIMEOUT_NS
+#define BH_SMP_TIMEOUT_NS UINT64_C(30000000000) // 3.4; the specification's value
+#endif
 
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).
 #ifndef BH_BOUND_OFF

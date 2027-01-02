@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host
+# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host smp_host
 # BUMBLE is a Python environment with Bumble installed. `ninja interop` runs this.
 set -u
-bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6
+bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6 smp=$7
 here=$(cd "$(dirname "$0")" && pwd)
 python=$bumble/bin/python
 export PYTHONDONTWRITEBYTECODE=1
@@ -146,10 +146,12 @@ l2cap "l2cap: ATT channel and parameter update over LE (btsim air)" \
 # ---- classic pairing ----
 # The peer's input is a fifo that we hold open, so that it does not end.
 peer_start() {
+	kind=$1
+	shift
 	mkfifo "$dir/peer.in"
 	exec 3<>"$dir/peer.in"
 	# shellcheck disable=SC2086
-	"$python" "$here/peer.py" --listen "$dir/hci.sock" --btsim "$btsim" --kind classic "$@" \
+	"$python" "$here/peer.py" --listen "$dir/hci.sock" --btsim "$btsim" --kind "$kind" "$@" \
 		<"$dir/peer.in" >"$dir/peer.log" 2>&1 &
 	peer_pid=$!
 	wait_for '"ready"' cat "$dir/peer.log"
@@ -160,7 +162,7 @@ peer_end() {
 }
 # Logs for a failure, without the keys and numbers the peer prints.
 show_logs() {
-	sed -e 's/"\(link_key\|value\)": "\{0,1\}[0-9a-f]*"\{0,1\}/"\1": "(hidden)"/g' "$dir/peer.log" "$dir/daemon.log"
+	sed -e 's/"\(link_key\|value\|ltk\|ltk_central\|ltk_peripheral\|irk\)": "\{0,1\}[0-9a-f]*"\{0,1\}/"\1": "(hidden)"/g' "$dir/peer.log" "$dir/daemon.log"
 }
 
 # pairing NAME pair|serve "PEER-OPTIONS" "HOST-OPTIONS" same|none WANT...
@@ -172,7 +174,7 @@ pairing() {
 	ok=1
 	if [ "$role" = pair ]; then
 		# shellcheck disable=SC2086
-		if peer_start $popts; then
+		if peer_start classic $popts; then
 			# shellcheck disable=SC2086
 			"$ssp" "h4:$dir/hci.sock" pair 02:00:00:00:00:02 $hopts --peer-log "$dir/peer.log" \
 				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
@@ -180,7 +182,7 @@ pairing() {
 	else
 		# the peer calls once we listen
 		# shellcheck disable=SC2086
-		if peer_start $popts --initiate 02:00:00:00:00:01 --pair; then
+		if peer_start classic $popts --initiate 02:00:00:00:00:01 --pair; then
 			# shellcheck disable=SC2086
 			"$ssp" "h4:$dir/hci.sock" serve $hopts --peer-log "$dir/peer.log" \
 				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
@@ -226,5 +228,97 @@ pairing "pin: we pair" pair "--pin 4071" "--pin 4071" same 'ask type-pin' "$ok_p
 	'secure ok encrypted=1 authenticated=0 sc=0 type=0'
 pairing "pin: we are paired" serve "--pin 4071" "--pin 4071" same 'ask type-pin' "$ok_pin"
 pairing "pin: the PINs differ" pair "--pin 4071" "--pin 1111" none 'pair refused-there encrypted=0'
+
+# ---- LE pairing ----
+# le_pairing NAME pair|serve "PEER-OPTIONS" "HOST-OPTIONS" keys|none WANT...
+# Every WANT must be a whole line of our output. With "keys" the peer must hold every key
+# we hold, under the name that says whose it is; with "none" we must have none.
+le_pairing() {
+	name=$1 role=$2 popts=$3 hopts=$4 key=$5
+	shift 5
+	ok=1
+	if [ "$role" = pair ]; then
+		# shellcheck disable=SC2086
+		if peer_start le $popts; then
+			# shellcheck disable=SC2086
+			"$smp" "h4:$dir/hci.sock" pair C4:F2:17:1A:1D:BB $hopts --peer-log "$dir/peer.log" \
+				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
+		fi
+	else
+		# The peer calls us, so we must be advertising before it starts.
+		# shellcheck disable=SC2086
+		if peer_start le $popts --initiate 02:00:00:00:00:01 --pair; then
+			# shellcheck disable=SC2086
+			"$smp" "h4:$dir/hci.sock" serve $hopts --peer-log "$dir/peer.log" \
+				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
+		fi
+	fi
+	for want; do
+		grep -qx -- "$want" "$dir/daemon.log" || ok=1
+	done
+	keys=none
+	if [ -s "$dir/our.key" ]; then
+		keys=keys
+		wait_for '"event": "key"' cat "$dir/peer.log" || keys=different
+		while IFS= read -r line; do
+			grep -qF -- "$line" "$dir/peer.log" || keys=different
+		done <"$dir/our.key"
+		name="$name: keys $([ $keys = keys ] && echo equal || echo different)"
+	fi
+	[ "$keys" = "$key" ] || ok=1
+	result $ok "$name"
+	[ $ok = 0 ] || show_logs
+	peer_end
+}
+
+# Every ability of Bumble's against every one of ours, with and without Secure
+# Connections, in both roles. Authenticated (someone in the middle would be noticed) as
+# Table 2.8 of Vol 3 Part H says.
+authenticated() { # initiator responder sc
+	case "$1,$2" in
+	*none*) echo 0 ;;
+	*keyboard*) echo 1 ;; # a passkey: keyboard, or keyboard-display
+	display,display | display,yesno | yesno,display) echo 0 ;;
+	yesno,yesno) echo "$3" ;; # numbers to compare, which only Secure Connections has
+	*) echo 1 ;;
+	esac
+}
+caps='display yesno keyboard none keyboard-display'
+for sc in 1 0; do
+	with=$([ $sc = 1 ] && echo "Secure Connections" || echo "legacy")
+	for ours in $caps; do
+		for theirs in $caps; do
+			# neither can show a number: both people type one they agree on
+			pk=
+			[ "$ours,$theirs" != keyboard,keyboard ] || pk='--passkey 314159'
+			a=$(authenticated "$ours" "$theirs" $sc)
+			# We are central. Legacy: Bumble as peripheral then answers with the key
+			# we gave it and not its own (2.4.4.2 says its own), so the link is lost.
+			again="secure ok encrypted=1 authenticated=$a sc=1 key_size=16"
+			[ $sc = 1 ] || again='secure lost encrypted=0'
+			le_pairing "smp: $with, we pair, $ours with $theirs" pair "--io $theirs --sc $sc $pk" \
+				"--io $ours $pk" keys "pair ok encrypted=1 authenticated=$a sc=$sc key_size=16" "$again"
+			a=$(authenticated "$theirs" "$ours" $sc)
+			le_pairing "smp: $with, we are paired, $ours with $theirs" serve "--io $theirs --sc $sc $pk" \
+				"--io $ours $pk" keys "pair ok encrypted=1 authenticated=$a sc=$sc key_size=16" \
+				'reconnected status=0 encrypted=1 key_size=16'
+		done
+	done
+done
+le_pairing "smp: legacy because we offer no more, we pair" pair "--io none" "--io none --sc 0" keys \
+	'pair ok encrypted=1 authenticated=0 sc=0 key_size=16'
+le_pairing "smp: legacy because we offer no more, we are paired" serve "--io yesno" "--io yesno --sc 0" keys \
+	'pair ok encrypted=1 authenticated=0 sc=0 key_size=16' 'reconnected status=0 encrypted=1 key_size=16'
+for sc in 1 0; do
+	le_pairing "smp: sc=$sc, we pair, the peer refuses" pair "--io yesno --sc $sc --refuse" "" none \
+		'pair refused-there encrypted=0'
+	# its person types no passkey
+	le_pairing "smp: sc=$sc, we are paired, the peer refuses" serve "--io keyboard --sc $sc --refuse" \
+		"--io display" none 'pair refused-there encrypted=0'
+done
+# Its person says the numbers differ. Bumble gives "Confirm Value Failed" as the reason,
+# not "Numeric Comparison Failed" (3.5.5), so we cannot know that a person said no.
+le_pairing "smp: we are paired, the peer says the numbers differ" serve "--io yesno --refuse" "" none \
+	'pair failed encrypted=0'
 
 [ $fails -eq 0 ] || exit 1

@@ -1023,6 +1023,8 @@ static void a_classic_encrypt(void)
 	run();
 	const struct bh_link *l = bh_link_find(&L, 0x40);
 	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == 0 && l->encrypted && !l->aes_ccm && l->key_size == 16);
+	bh_link_le_key_size(&L, l->handle, 7); // a classic link's the controller says
+	CHECK(bh_link_find(&L, l->handle)->key_size == 16);
 	enc_ev(0, 0x40, 2, 4);
 	run();
 	CHECK(bh_link_find(&L, 0x40)->aes_ccm && count_ev(ENC) == 2 && sent(BH_OP_DISCONNECT) == 0);
@@ -1112,7 +1114,12 @@ static void a_le_encrypt(void)
 	CHECK(bh_link_encrypt_le(&L, 0x40, RAND, 7, KEY) == -BH_E_NOENT);
 	classic_up(A, 0x42);
 	CHECK(bh_link_encrypt_le(&L, 0x42, RAND, 7, KEY) == -BH_E_INVAL); // classic
+	bh_link_le_key_size(&L, 0x42, 7); // not a classic one's to say
+	CHECK(bh_link_find(&L, 0x42)->key_size == 0);
 	le_up(B, 0x40);
+	bh_link_le_key_size(&L, 0x40, 16); // nor an unencrypted one's
+	CHECK(bh_link_find(&L, 0x40)->key_size == 0);
+	bh_link_le_key_size(&L, 0xEEE, 16);
 	CHECK(bh_link_encrypt_le(&L, 0x40, RAND, 0x1234, KEY) == 0);
 	const uint8_t *p = params(BH_OP_LE_ENABLE_ENCRYPTION);
 	CHECK(plen(BH_OP_LE_ENABLE_ENCRYPTION) == 28 && get16(p) == 0x40 && !memcmp(p + 2, RAND, 8) &&
@@ -1126,6 +1133,9 @@ static void a_le_encrypt(void)
 	const struct bh_link *l = bh_link_find(&L, 0x40);
 	CHECK(count_ev(ENC) == 1 && last_ev(ENC)->status == 0 && l->encrypted && l->aes_ccm && l->key_size == 0 &&
 	      sent(BH_OP_READ_ENCRYPTION_KEY_SIZE) == 0);
+	// whoever gave the key says its size
+	bh_link_le_key_size(&L, 0x40, 16);
+	CHECK(bh_link_find(&L, 0x40)->key_size == 16);
 	// encrypting again ends with a key refresh
 	CHECK(bh_link_encrypt_le(&L, 0x40, RAND, 0, KEY) == 0);
 	run();

@@ -1030,6 +1030,81 @@ static void a_optional_refused(void)
 	CHECK(B.state == BH_HCI_READY && !B.ssp && !B.secure_connections);
 }
 
+// An SMP frame as ACL packets of `piece` bytes of data, the way a trace sees them:
+// which of the frame's bytes come out blanked.
+static void traced(struct bh_hci_trace *t, bool out, uint16_t handle, const uint8_t *frame, size_t len, size_t piece,
+		   bool *blank)
+{
+	for (size_t at = 0; at < len; at += piece) {
+		size_t n = len - at < piece ? len - at : piece, from = 0, k = 0;
+		uint8_t flags = at ? 0x10 : out ? 0x00 : 0x20;
+		uint8_t *p = malloc(5 + n); // no longer than it is, for the sanitizer
+		memcpy(p, (const uint8_t[]){ 0x02, (uint8_t)handle, (uint8_t)(handle >> 8 | flags), (uint8_t)n, 0 }, 5);
+		memcpy(p + 5, frame + at, n);
+		bool any = bh_trace_secret(t, out, p, 5 + n, &from, &k);
+		CHECK(!any || (from >= 5 && k && from + k <= 5 + n));
+		for (size_t i = 0; i < n; i++)
+			blank[at + i] = any && 5 + i >= from && 5 + i < from + k;
+		free(p);
+	}
+}
+
+static void a_trace_secrets(void)
+{
+	static const uint8_t codes[] = { 0x04, 0x06, 0x07, 0x08, 0x0A };
+	struct bh_hci_trace t;
+	uint8_t f[32] = { 17, 0, 6, 0 };
+	bool blank[32];
+	for (size_t i = 5; i < 21; i++)
+		f[i] = (uint8_t)i;
+	memset(&t, 0, sizeof t);
+	for (unsigned c = 0; c < 256; c++) {
+		bool secret = memchr(codes, (int)c, sizeof codes) != NULL;
+		f[4] = (uint8_t)c;
+		for (size_t piece = 1; piece <= 21; piece++) {
+			traced(&t, c & 1, 0x40, f, 21, piece, blank);
+			for (size_t i = 0; i < 21; i++)
+				CHECK(blank[i] == (secret && i >= 5));
+		}
+	}
+	// another channel
+	f[4] = 0x06;
+	f[2] = 4;
+	traced(&t, false, 0x40, f, 21, 5, blank);
+	CHECK(!memchr(blank, true, 21));
+	f[2] = 6;
+	f[3] = 1;
+	traced(&t, false, 0x40, f, 21, 5, blank);
+	CHECK(!memchr(blank, true, 21));
+	f[3] = 0;
+	// the two directions, and two links, do not disturb each other
+	uint8_t head[10] = { 0x02, 0x40, 0x20, 5, 0, 17, 0, 6, 0, 0x06 };
+	uint8_t other[10] = { 0x02, 0x40, 0x00, 5, 0, 17, 0, 4, 0, 0x06 };
+	uint8_t third[10] = { 0x02, 0x41, 0x20, 5, 0, 17, 0, 4, 0, 0x06 };
+	uint8_t rest[9] = { 0x02, 0x40, 0x10, 4, 0, 1, 2, 3, 4 };
+	size_t from, n;
+	memset(&t, 0, sizeof t);
+	CHECK(!bh_trace_secret(&t, false, head, sizeof head, &from, &n));
+	CHECK(!bh_trace_secret(&t, true, other, sizeof other, &from, &n));
+	CHECK(!bh_trace_secret(&t, false, third, sizeof third, &from, &n));
+	CHECK(bh_trace_secret(&t, false, rest, sizeof rest, &from, &n) && from == 5 && n == 4);
+	// a piece of a frame whose start was never seen may be anything
+	memset(&t, 0, sizeof t);
+	CHECK(bh_trace_secret(&t, false, rest, sizeof rest, &from, &n) && from == 5 && n == 4);
+	// or was forgotten, with more links than there is room for
+	memset(&t, 0, sizeof t);
+	CHECK(!bh_trace_secret(&t, false, other, sizeof other, &from, &n));
+	for (unsigned h = 0; h < 2 * BH_CONN_MAX; h++) {
+		third[1] = (uint8_t)(0x50 + h);
+		CHECK(!bh_trace_secret(&t, false, third, sizeof third, &from, &n));
+	}
+	CHECK(bh_trace_secret(&t, false, rest, sizeof rest, &from, &n) && from == 5);
+	// packets that are not ACL data are as before
+	uint8_t key[32] = { 0x01, 0x19, 0x20 };
+	CHECK(bh_trace_secret(&t, true, key, sizeof key, &from, &n) && from == 16 && n == 16);
+	CHECK(!bh_trace_secret(&t, false, rest, 4, &from, &n));
+}
+
 static void a_secrets(void)
 {
 	static const struct { uint8_t h4[3]; size_t len, from, n; } t[] = {
@@ -1224,6 +1299,7 @@ int main(void)
 	a_name();
 	a_optional_refused();
 	a_secrets();
+	a_trace_secrets();
 	a_power();
 	a_events();
 	return check_done();

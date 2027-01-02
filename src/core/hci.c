@@ -985,5 +985,61 @@ bool bh_hci_secret(const uint8_t *h4, size_t len, size_t *from, size_t *n)
 	}
 	return false;
 }
+
+// Security Manager PDUs with a key or a random value after the code: Pairing Random,
+// Encryption, Central, Identity and Signing Information (Core 6.0 Vol 3 Part H 3.5, 3.6).
+static bool smp_secret(uint8_t code) { return code == 4 || (code >= 6 && code <= 8) || code == 10; }
+
+#define TRACE_USED 0x4000u
+#define TRACE_OUT 0x8000u
+#define SMP_CID 6u
+#define ACL_ENTRIES (2 * BH_CONN_MAX)
+
+bool bh_trace_secret(struct bh_hci_trace *t, bool to_controller, const uint8_t *h4, size_t len, size_t *from,
+		     size_t *n)
+{
+	if (len < 1 || h4[0] != BH_H4_ACL)
+		return bh_hci_secret(h4, len, from, n);
+	if (BH_BOUND(BH_B_TRACE_SHORT, len <= 5))
+		return false;
+	uint16_t key = (uint16_t)((get16(h4 + 1) & 0x0FFF) | TRACE_USED |
+				  (BH_BOUND(BH_B_TRACE_WAY, to_controller) ? TRACE_OUT : 0));
+	bool first = (h4[2] >> 4 & 3) != 1;
+	unsigned i = 0;
+	while (i < ACL_ENTRIES && t->acl[i].key != key)
+		i++;
+	if (i == ACL_ENTRIES) {
+		if (BH_BOUND(BH_B_TRACE_UNSEEN, !first)) { // it may be anything
+			*from = 5;
+			*n = len - 5;
+			return true;
+		}
+		for (i = 0; i < ACL_ENTRIES && t->acl[i].key; i++)
+			;
+		if (i == ACL_ENTRIES)
+			i = t->next++ % ACL_ENTRIES;
+		t->acl[i].key = key;
+		t->acl[i].got = 0;
+	}
+	if (BH_BOUND(BH_B_TRACE_AGAIN, first))
+		t->acl[i].got = 0;
+	// L2CAP length (2), channel (2), then the code
+	for (size_t at = 5; at < len; at++) {
+		unsigned pos = t->acl[i].got;
+		if (pos < UINT8_MAX)
+			t->acl[i].got++;
+		if (pos == 2 || pos == 3) {
+			t->acl[i].cid[pos - 2] = h4[at];
+		} else if (pos == 4) {
+			t->acl[i].code = h4[at];
+		} else if (pos > 4 && !BH_BOUND(BH_B_TRACE_CID, t->acl[i].cid[0] != SMP_CID || t->acl[i].cid[1]) &&
+			   !BH_BOUND(BH_B_TRACE_CODE, !smp_secret(t->acl[i].code))) {
+			*from = at;
+			*n = len - at;
+			return true;
+		}
+	}
+	return false;
+}
 unsigned bh_hci_credits(const struct bh_hci *h) { return h->credits; }
 bool bh_hci_has_conn(const struct bh_hci *h, uint16_t handle) { return conn_find(h, handle) != NULL; }

@@ -24,6 +24,7 @@ struct vote {
 struct bh_service {
 	struct bh_loop *loop;
 	const char *spec;
+	struct bh_hci_trace traced;
 	bool trace, present, user_off, rfkill, stopping;
 	int timer, reopen;
 	struct bh_transport *transport;
@@ -119,10 +120,10 @@ static void on_timer(void *arg)
 
 // ---- the controller core's callbacks ----
 // Keys and passkeys are printed as **.
-static void trace(char way, const uint8_t *p, size_t len)
+static void trace(struct bh_service *s, char way, const uint8_t *p, size_t len)
 {
 	size_t from = 0, n = 0;
-	bh_hci_secret(p, len, &from, &n);
+	bh_trace_secret(&s->traced, way == '<', p, len, &from, &n);
 	fputc(way, stderr);
 	for (size_t i = 0; i < len; i++) {
 		if (i >= from && i - from < n)
@@ -137,7 +138,7 @@ static int hci_send(void *ctx, const uint8_t *h4, size_t len)
 {
 	struct bh_service *s = ctx;
 	if (s->trace)
-		trace('<', h4, len);
+		trace(s, '<', h4, len);
 	return s->transport && bh_transport_send(s->transport, h4, len) == 0 ? 0 : -1;
 }
 
@@ -216,7 +217,7 @@ static void t_rx(void *ctx, const uint8_t *h4, size_t len)
 {
 	struct bh_service *s = ctx;
 	if (s->trace)
-		trace('>', h4, len);
+		trace(s, '>', h4, len);
 	bh_hci_rx(&s->hci, h4, len, bh_now_ns());
 	settle(s);
 }

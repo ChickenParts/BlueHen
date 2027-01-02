@@ -100,6 +100,18 @@ void bh_hci_set_name(struct bh_hci *, const char *name, size_t len);
 // Whether an H4 packet carries a key or passkey: bytes [*from, *from + *n) of it. For
 // whoever prints or stores packets.
 bool bh_hci_secret(const uint8_t *h4, size_t len, size_t *from, size_t *n);
+// The same, and for the keys and the random values the Security Manager sends as ACL
+// data, which only whoever has seen the start of a frame can find in its later pieces.
+// One of these, zeroed, per controller traced; every packet passes through it in order.
+struct bh_hci_trace {
+	struct {
+		uint16_t key; // handle, direction, in use
+		uint8_t got, cid[2], code;
+	} acl[2 * BH_CONN_MAX];
+	unsigned next; // the one to give up when all are in use
+};
+bool bh_trace_secret(struct bh_hci_trace *, bool to_controller, const uint8_t *h4, size_t len, size_t *from,
+		     size_t *n);
 void bh_hci_link(struct bh_hci *, bool up, uint64_t now);         // the transport came or went
 void bh_hci_block(struct bh_hci *, bool blocked, uint64_t now);   // rfkill, or the user turned Bluetooth off
 void bh_hci_lost(struct bh_hci *, uint64_t now);                  // packets were dropped: start again

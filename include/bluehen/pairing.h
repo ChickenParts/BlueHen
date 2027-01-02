@@ -43,9 +43,16 @@ struct bh_bond {
 	bool random;
 	bool has_link_key;
 	uint8_t link_key[16], link_key_type; // as HCI carries them (Vol 4 Part E 7.7.24)
+	// LE keys, least significant byte first, as HCI and SMP carry them. With Secure
+	// Connections `ltk` is the one key of both. In legacy pairing each side gives the
+	// other a key: `ltk` is the one the device gave, which encrypts when we are central,
+	// and `local_ltk` the one we gave, which we answer with when we are peripheral.
 	bool has_ltk;
 	uint8_t ltk[16], rand[8];
 	uint16_t ediv;
+	bool has_local_ltk;
+	uint8_t local_ltk[16], local_rand[8];
+	uint16_t local_ediv;
 	bool sc; // made with Secure Connections
 	bool has_irk;
 	uint8_t irk[16];

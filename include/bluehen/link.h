@@ -17,7 +17,7 @@ struct bh_link {
 	uint16_t handle;
 	uint8_t addr[6]; // least significant byte first
 	bool random;     // LE only: the address is a random one
-	uint8_t key_size; // classic: 16 once encrypted; LE: 0, SMP negotiates it
+	uint8_t key_size; // classic: 16 once encrypted; LE: 0 until bh_link_le_key_size()
 };
 
 // A status or reason is an HCI code (>= 0) or BH_R_* (< 0). Callbacks may be NULL; a
@@ -103,6 +103,9 @@ int bh_link_update_le(struct bh_links *, uint16_t handle, uint16_t interval_min,
 // again when the controller is switched off or lost. 0 or -BH_E_NODEV.
 int bh_link_connectable(struct bh_links *, bool connectable, bool discoverable);
 const struct bh_link *bh_link_find(const struct bh_links *, uint16_t handle);
+// For whoever supplied the key of an encrypted LE link (the controller is not asked):
+// its size, which becomes key_size. Nothing on a classic link or an unencrypted one.
+void bh_link_le_key_size(struct bh_links *, uint16_t handle, uint8_t size);
 
 // The core's callbacks, passed on.
 void bh_links_event(struct bh_links *, uint8_t code, const uint8_t *p, size_t len, uint64_t now);

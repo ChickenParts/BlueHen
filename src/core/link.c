@@ -816,6 +816,15 @@ static void ltk_request(struct bh_links *l, const uint8_t *p, size_t len)
 		bh_link_ltk_reply(l, s->pub.handle, NULL);
 }
 
+void bh_link_le_key_size(struct bh_links *l, uint16_t handle, uint8_t size)
+{
+	struct bh_link_slot *s = by_handle(l, handle, false);
+	if (!s || BH_BOUND(BH_B_LINK_SIZE_KIND, s->pub.kind != BH_LE) ||
+	    BH_BOUND(BH_B_LINK_SIZE_CLEAR, !s->pub.encrypted))
+		return;
+	s->pub.key_size = size;
+}
+
 void bh_links_event(struct bh_links *l, uint8_t code, const uint8_t *p, size_t len, uint64_t now)
 {
 	l->now = now;

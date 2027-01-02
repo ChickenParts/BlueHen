@@ -47,9 +47,9 @@ target_compile_definitions(bh_rt PRIVATE _GNU_SOURCE)
 target_link_libraries(bh_rt PUBLIC Threads::Threads)
 
 # ---- protocol code: no system calls, nothing from src/rt, src/transport or daemon ----
-set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c src/core/link.c src/core/ssp.c)
+set(core_sources src/core/hci.c src/core/adv.c src/core/discovery.c src/core/link.c src/core/ssp.c src/core/passkey.c)
 add_library(bh_core STATIC ${core_sources})
-set(proto_sources src/proto/l2cap.c)
+set(proto_sources src/proto/l2cap.c src/proto/smp.c)
 add_library(bh_proto STATIC ${proto_sources})
 target_link_libraries(bh_proto PUBLIC bh_core)
 
@@ -171,7 +171,10 @@ bh_test(test_ssp_hostile SOURCES tests/test_ssp_hostile.c LIBS bh_proto bh_core)
 bh_mutant_test(test_ssp_hostile SOURCES tests/test_ssp_hostile.c)
 bh_test(test_l2cap SOURCES tests/test_l2cap.c LIBS bh_proto)
 bh_mutant_test(test_l2cap SOURCES tests/test_l2cap.c)
-# build/fuzz_adv -max_total_time=60 (and fuzz_l2cap, fuzz_ssp)
+bh_test(test_smp SOURCES tests/test_smp.c LIBS bh_btsim bh_proto bh_core bh_crypto)
+bh_mutant_test(test_smp SOURCES tests/test_smp.c ${btsim_sources} src/rt/crypto_openssl.c LIBS OpenSSL::Crypto)
+target_include_directories(test_smp_mut PRIVATE tools/btsim)
+# build/fuzz_adv -max_total_time=60 (and fuzz_l2cap, fuzz_ssp, fuzz_smp)
 if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 	add_executable(fuzz_adv tests/fuzz_adv.c ${core_sources})
 	target_compile_options(fuzz_adv PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
@@ -185,6 +188,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 	target_compile_options(fuzz_ssp PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
 	target_link_options(fuzz_ssp PRIVATE -fsanitize=fuzzer,address,undefined)
 	add_dependencies(check fuzz_ssp)
+	add_executable(fuzz_smp tests/fuzz_smp.c ${core_sources} ${proto_sources})
+	target_compile_options(fuzz_smp PRIVATE -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+	target_link_options(fuzz_smp PRIVATE -fsanitize=fuzzer,address,undefined)
+	add_dependencies(check fuzz_smp)
 endif()
 bh_test(test_crypto SOURCES tests/test_crypto.c LIBS bh_crypto)
 bh_mutant_test(test_crypto SOURCES tests/test_crypto.c src/rt/crypto_openssl.c LIBS OpenSSL::Crypto)
@@ -219,6 +226,11 @@ add_executable(ssp_host tests/interop/ssp_host.c daemon/port_none.c)
 target_compile_definitions(ssp_host PRIVATE _GNU_SOURCE)
 target_link_libraries(ssp_host PRIVATE bh_core bh_transport bh_rt bh_crypto)
 add_dependencies(check ssp_host)
+# And up to LE pairing.
+add_executable(smp_host tests/interop/smp_host.c daemon/port_none.c)
+target_compile_definitions(smp_host PRIVATE _GNU_SOURCE)
+target_link_libraries(smp_host PRIVATE bh_proto bh_core bh_transport bh_rt bh_crypto)
+add_dependencies(check smp_host)
 
 # Against Bumble, an independent stack (tests/interop/README.md). `check` does not need it.
 set(BLUEHEN_BUMBLE "" CACHE PATH "Python environment with Bumble, for the interop target")
@@ -227,7 +239,8 @@ if(BLUEHEN_BUMBLE)
 		COMMAND sh ${CMAKE_SOURCE_DIR}/tests/interop/run.sh ${BLUEHEN_BUMBLE}
 			$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>
 			$<TARGET_FILE:l2cap_host> $<TARGET_FILE:ssp_host>
-		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host USES_TERMINAL VERBATIM)
+			$<TARGET_FILE:smp_host>
+		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host smp_host USES_TERMINAL VERBATIM)
 else()
 	add_custom_target(interop
 		COMMAND ${CMAKE_COMMAND} -E echo

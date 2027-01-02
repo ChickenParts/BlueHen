@@ -5,6 +5,7 @@
 // is hostile input. Section numbers are Core 6.0 Vol 4 Part E unless stated.
 #include "core/ssp.h"
 #include "core/bound.h"
+#include "core/passkey.h"
 #include "core/hci_wire.h"
 #include "core/secret.h"
 #include <string.h>
@@ -34,10 +35,6 @@ enum { PIN_NONE, PIN_FEATURES, PIN_GOING };
 #define KEY_P256_MITM 0x08
 
 #define PASSKEY_MAX 999999u
-#define PASSKEYS 1000000u
-// Random numbers from here up would favor the small passkeys: 2^32 holds 4294 millions.
-#define RANDOM_LIMIT 4294000000u
-#define RANDOM_BYTES 16 // four tries at once
 #define RANDOM_TRIES 3
 
 // Class of Device: major class peripheral, and the keyboard bit of its minor class
@@ -422,7 +419,7 @@ static void random_submit(struct bh_ssp_slot *s)
 	s->random_serial = s->serial;
 	s->random_wanted = true;
 	s->random.op = BH_C_RANDOM;
-	s->random.len = RANDOM_BYTES;
+	s->random.len = BH_PASSKEY_BYTES;
 	s->random.done = random_done;
 	s->random.arg = s;
 	s->ssp->crypto->submit(s->ssp->crypto->ctx, &s->random);
@@ -435,13 +432,9 @@ static void random_done(struct bh_crypto_req *r, bool ok)
 	// given up meanwhile, or for an earlier pairing
 	if (!BH_BOUND(BH_B_SSP_RANDOM_STALE, !s->random_wanted || s->serial != s->random_serial)) {
 		s->random_wanted = false;
-		uint32_t v = RANDOM_LIMIT;
-		for (unsigned i = 0; ok && i < RANDOM_BYTES && BH_BOUND(BH_B_SSP_RANDOM_BIAS, v >= RANDOM_LIMIT); i += 4)
-			v = (uint32_t)r->out[i] << 24 | (uint32_t)r->out[i + 1] << 16 | (uint32_t)r->out[i + 2] << 8 |
-			    r->out[i + 3];
-		if (ok && v < RANDOM_LIMIT) {
+		uint32_t v = 0;
+		if (ok && bh_passkey_from(r->out, &v)) {
 			char pin[6];
-			v %= PASSKEYS;
 			for (unsigned i = 6, n = v; i-- > 0; n /= 10)
 				pin[i] = (char)('0' + n % 10);
 			uint16_t serial = s->serial;

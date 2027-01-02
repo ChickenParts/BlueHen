@@ -10,7 +10,8 @@ implementation of the other end.
     peer.py --connect SOCK             only the peer, on an H4 socket somebody serves
 
 Every event is one line of JSON on standard output. Standard input takes lines:
-`passkey N`, `pair`, `disconnect`, `quit`. SIGTERM ends it.
+`passkey N`, `pair`, `reconnect ADDR` (LE: connect and encrypt with the stored key),
+`disconnect`, `quit`. SIGTERM ends it.
 
 The keys it prints are test keys.
 """
@@ -350,6 +351,8 @@ async def command(peer, line, stop):
         return
     if words[0] == 'passkey' and len(words) == 2 and words[1].isdigit():
         peer.delegate.typed.put_nowait(int(words[1]))
+    elif words[0] == 'reconnect' and len(words) == 2:
+        await peer.device.encrypt(await peer.connect(words[1]))
     elif words[0] == 'pair' and peer.connection:
         await peer.pair(peer.connection)
     elif words[0] == 'disconnect' and peer.connection:
