@@ -505,6 +505,28 @@ forgotten() { # NAME KIND PEER-NAME PEER-ADDR "PEER-OPTIONS"
 	dev_done $ok "$name: the peer forgets us, and we say so and keep the bond"
 }
 
+# The peer stops answering at a step of the pairing: it fails, nothing is kept, and the
+# daemon ends all the same.
+silent() { # KIND PEER-NAME STEP [PEER-OPTION...]
+	ok=1
+	kind=$1 peer_name=$2 step=$3
+	shift 3
+	if peer_start "$kind" --io yesno --silent-after "$step" "$@"; then
+		dev_run dev.1 pair "$peer_name"
+		grep -q '"event": "silent"' "$dir/peer.log" &&
+			grep -q "^pair err=-[0-9]* result=[0-9]* asked=[0-9]* address=[0-9A-F:]* bonded=0 " "$dir/dev.1" &&
+			! ls "$dir"/state/*/*-p* "$dir"/state/*/*-random >/dev/null 2>&1 && ok=0
+	fi
+	dev_done $ok "daemon, $kind: the peer goes silent after $step, and nothing is kept"
+}
+for step in connect io confirm; do
+	silent classic bumble-classic $step
+done
+for step in connect smp-request smp-random smp-check ltk; do
+	silent le bumble-le $step
+done
+silent le bumble-le smp-confirm --sc 0 # only legacy pairing sends the peer a Confirm
+
 daemon_service "daemon, classic" classic bumble-classic 02:00:00:00:00:02 link_key "--io yesno"
 daemon_service "daemon, LE" le bumble-le C4:F2:17:1A:1D:BB ltk "--io yesno"
 daemon_service "daemon, LE with a private address" le bumble-le C4:F2:17:1A:1D:BB ltk "--io yesno --privacy"

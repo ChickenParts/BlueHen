@@ -17,7 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PATIENCE_NS (30 * BH_SEC)
+#define PATIENCE_NS (90 * BH_SEC) // more than the daemon gives a pairing
 
 static struct bh_loop *loop;
 static struct bh_service *service;
