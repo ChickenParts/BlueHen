@@ -16,6 +16,8 @@ cleanup() {
 	for p in $a_pid $b_pid $sig_pid $daemon_pid $sim_pid $bus_pid; do kill "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	rm -f "${dir:?}/bus" "${dir:?}"/*.sock "${dir:?}"/*.log "${dir:?}"/*.out "${dir:?}/bus.conf"
+	rm -f "${dir:?}"/state/*/* "${dir:?}"/state/*/.??*
+	rmdir "${dir:?}"/state/* "${dir:?}/state" 2>/dev/null
 	rmdir "${dir:?}"
 }
 trap cleanup EXIT
@@ -83,7 +85,7 @@ H=/org/bluez/hci0
 
 start_bus
 start_btsim
-"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --bus "$addr" >"$dir/daemon.log" 2>&1 &
+"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --state "$dir/state" --bus "$addr" >"$dir/daemon.log" 2>&1 &
 daemon_pid=$!
 wait_for '^b true' prop $H Adapter1 Powered || { cat "$dir/daemon.log"; exit 1; }
 "$client" "$addr" signals >"$dir/signals.out" &

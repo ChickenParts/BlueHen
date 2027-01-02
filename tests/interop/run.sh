@@ -62,7 +62,7 @@ scan_finds() {
 	peer_pid=$!
 	ok=1
 	if wait_for '"ready"' cat "$dir/peer.log"; then
-		"$daemon" --controller "h4:$dir/hci.sock" --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/daemon.log" 2>&1 &
+		"$daemon" --controller "h4:$dir/hci.sock" --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus >"$dir/daemon.log" 2>&1 &
 		daemon_pid=$!
 		if wait_for 'powered=on' "$ctl" status; then
 			out=$("$ctl" scan 3 2>&1)

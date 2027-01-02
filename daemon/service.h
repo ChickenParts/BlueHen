@@ -3,6 +3,7 @@
 // negative errno values. Everything runs on the loop's thread.
 #pragma once
 #include "bluehen/discovery.h"
+#include "device.h"
 #include <stdbool.h>
 
 struct bh_loop;
@@ -13,6 +14,7 @@ struct bh_adapter {
 	char name[BH_NAME_MAX + 1];
 	uint32_t cod; // Class_of_Device
 	bool powered, blocked, discovering;
+	bool discoverable, pairable; // bh_service_visible()
 };
 
 // A front end hears of changes. A callback must not call back into the service.
@@ -21,6 +23,9 @@ struct bh_service_cb {
 	void (*adapter)(void *ctx, bool present);
 	void (*adapter_changed)(void *ctx);
 	void (*device)(void *ctx, const struct bh_device *, enum bh_dev_change);
+	// Pairing or encrypting failed and nobody had asked for it: a device that called
+	// us, or one we reconnected by ourselves. NULL: nobody wants to know.
+	void (*failed)(void *ctx, const struct bh_device *, enum bh_pair_result);
 };
 
 struct bh_service_stats {
@@ -44,6 +49,7 @@ int bh_service_discover(struct bh_service *, const void *client, bool classic, b
 int bh_service_undiscover(struct bh_service *, const void *client); // -ENOENT
 bool bh_service_voted(const struct bh_service *, const void *client);
 void bh_service_client_gone(struct bh_service *, const void *client);
+// bh_dev_remove() without a result: a bonded or connected device goes a little later.
 int bh_service_forget(struct bh_service *, const struct bh_device *); // -ENOENT
 void bh_service_each(struct bh_service *, void (*fn)(void *, const struct bh_device *), void *ctx);
 struct bh_service_stats bh_service_stats(struct bh_service *);

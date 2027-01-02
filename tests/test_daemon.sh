@@ -12,7 +12,8 @@ fails=0 sim_pid= daemon_pid= scan_pid=
 cleanup() {
 	for p in $scan_pid $daemon_pid $sim_pid; do kill "$p" 2>/dev/null; done
 	wait 2>/dev/null
-	rm -f "${dir:?}"/*.sock "${dir:?}"/*.log
+	rm -f "${dir:?}"/*.sock "${dir:?}"/*.log "${dir:?}"/state/*/* "${dir:?}"/state/*/.??*
+	rmdir "${dir:?}"/state/* "$dir/state" 2>/dev/null
 	rmdir "$dir"
 }
 trap cleanup EXIT
@@ -46,7 +47,7 @@ start_btsim() {
 }
 
 # no controller yet: the daemon waits for it
-"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/daemon.log" 2>&1 &
+"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus >"$dir/daemon.log" 2>&1 &
 daemon_pid=$!
 wait_for '^adapter=none$' "$ctl" status
 expect 600 "$(stat -c %a "$BLUEHEN_CTL")" "control socket mode"
@@ -122,7 +123,7 @@ daemon_pid=
 [ -e "$BLUEHEN_CTL" ] && fail "control socket left behind"
 
 # --trace shows the packets; stopping ends with the scan off and a reset
-"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --no-dbus --trace >"$dir/trace.log" 2>&1 &
+"$daemon" --controller "h4:$sim" --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus --trace >"$dir/trace.log" 2>&1 &
 daemon_pid=$!
 wait_for 'powered=on' "$ctl" status
 "$ctl" scan 60 >/dev/null &
@@ -137,7 +138,7 @@ scan_pid=
 expect "< 01 03 0c 00" "$(grep '^<' "$dir/trace.log" | tail -1)" "last command"
 
 # a channel handed over as a descriptor: used, and left reset
-"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --no-dbus --trace >"$dir/fd.log" 2>&1 &
+"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus --trace >"$dir/fd.log" 2>&1 &
 daemon_pid=$!
 wait_for 'powered=on' "$ctl" status
 expect 4 "$("$ctl" scan 2 | wc -l)" "devices over a descriptor"
@@ -148,7 +149,7 @@ daemon_pid=
 expect "< 01 03 0c 00" "$(grep '^<' "$dir/fd.log" | tail -1)" "last command over a descriptor"
 
 # nobody can open it again: when it closes, the daemon ends
-"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/fd.log" 2>&1 &
+"$fd_exec" "$sim" 7 "$daemon" --controller fd:7 --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus >"$dir/fd.log" 2>&1 &
 daemon_pid=$!
 wait_for 'powered=on' "$ctl" status
 kill $sim_pid
@@ -174,7 +175,7 @@ ends() {
 ends "channel closed" '^bluehend: fd:7: .*cannot be opened again; ending$'
 
 # and one that was never there
-"$daemon" --controller fd:9 --ctl "$BLUEHEN_CTL" --no-dbus >"$dir/fd.log" 2>&1 9>&- &
+"$daemon" --controller fd:9 --ctl "$BLUEHEN_CTL" --state "$dir/state" --no-dbus >"$dir/fd.log" 2>&1 9>&- &
 daemon_pid=$!
 ends "no such descriptor" '^bluehend: fd:9: .*; ending$'
 

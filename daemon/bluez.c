@@ -1200,7 +1200,7 @@ struct bh_bluez *bh_bluez_new(struct bh_loop *loop, struct bh_service *service, 
 		return NULL;
 	b->service = service;
 	b->discoverable_timeout = 180;
-	const struct bh_service_cb cb = { b, on_adapter, on_adapter_changed, on_device };
+	const struct bh_service_cb cb = { b, on_adapter, on_adapter_changed, on_device, NULL };
 	const struct bh_dbus_cb bus = { b, bus_up, bus_down };
 	if (bh_service_listen(service, &cb) ||
 	    !(b->bus = bh_dbus_new(loop, address, "org.bluez", &bus))) {

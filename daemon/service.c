@@ -1,7 +1,6 @@
 // The service: see service.h. Every entry from outside ends in settle(), which sets the
 // timer for whatever the protocol code waits for next.
-#include "service.h"
-#include "bluehen/transport.h"
+#include "service_int.h"
 #include "core/adv.h"
 #include "rt/clock.h"
 #include "rt/loop.h"
@@ -14,28 +13,6 @@
 
 #define REOPEN_NS (2 * BH_SEC)
 #define SHUTDOWN_NS (1 * BH_SEC)
-#define LISTENERS 4
-
-struct vote {
-	const void *client; // NULL: free
-	bool classic, le;
-};
-
-struct bh_service {
-	struct bh_loop *loop;
-	const char *spec;
-	struct bh_hci_trace traced;
-	bool trace, present, user_off, rfkill, stopping, failed;
-	int timer, reopen;
-	struct bh_transport *transport;
-	struct bh_hci hci;
-	struct bh_disc disc;
-	struct bh_adapter adapter;
-	struct bh_service_cb cb[LISTENERS];
-	unsigned n_cb;
-	struct vote votes[BH_CLIENTS_MAX];
-};
-
 void bh_addr_str(char out[18], const uint8_t a[6])
 {
 	snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X", a[5], a[4], a[3], a[2], a[1], a[0]);
@@ -48,12 +25,13 @@ static void refresh(struct bh_service *s)
 	a->blocked = s->rfkill;
 	a->powered = s->hci.state == BH_HCI_READY && !s->user_off && !s->rfkill;
 	a->discovering = bh_disc_active(&s->disc);
+	bh_dm_visible_flags(s->dm, &a->discoverable, &a->pairable);
 	const uint8_t *c = s->hci.class_of_device;
 	a->cod = (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16;
 	memcpy(a->addr, s->hci.have_bdaddr ? s->hci.bdaddr : a->addr, 6);
 }
 
-static void changed(struct bh_service *s)
+void bh_sv_changed(struct bh_service *s)
 {
 	struct bh_adapter was = s->adapter;
 	refresh(s);
@@ -88,15 +66,19 @@ static void apply_block(struct bh_service *s)
 		bh_hci_block(&s->hci, s->rfkill || (s->user_off && s->present), bh_now_ns());
 }
 
-static void settle(struct bh_service *s)
+void bh_sv_settle(struct bh_service *s)
 {
 	apply_block(s);
-	if (s->stopping && bh_hci_idle(&s->hci))
+	bh_dm_pump(s->dm);
+	bh_sv_changed(s);
+	if (s->stopping && bh_hci_idle(&s->hci) && bh_dm_idle(s->dm))
 		bh_loop_quit(s->loop);
 	if (s->timer > 0)
 		bh_loop_cancel(s->loop, s->timer);
 	s->timer = 0;
 	uint64_t a = bh_hci_next(&s->hci), b = bh_disc_next(&s->disc), next = a < b ? a : b;
+	uint64_t c = bh_dm_next(s->dm);
+	next = c < next ? c : next;
 	// A controller that will not initialize is opened afresh later.
 	if (s->transport && s->hci.state == BH_HCI_FAILED && !s->hci.retry_at)
 		next = 0;
@@ -114,8 +96,9 @@ static void on_timer(void *arg)
 		uint64_t now = bh_now_ns();
 		bh_hci_tick(&s->hci, now);
 		bh_disc_tick(&s->disc, now);
+		bh_dm_tick(s->dm);
 	}
-	settle(s);
+	bh_sv_settle(s);
 }
 
 // ---- the controller core's callbacks ----
@@ -145,23 +128,32 @@ static int hci_send(void *ctx, const uint8_t *h4, size_t len)
 static void hci_done(void *ctx, uint32_t cookie, uint16_t op, int status, const uint8_t *ret, size_t len)
 {
 	struct bh_service *s = ctx;
+	bh_dm_cmd_done(s->dm, cookie, op, status, ret, len); // the links first
 	bh_disc_cmd_done(&s->disc, cookie, op, status, ret, len, bh_now_ns());
 }
 
 static void hci_event(void *ctx, uint8_t code, const uint8_t *p, size_t len)
 {
 	struct bh_service *s = ctx;
+	bh_dm_event(s->dm, code, p, len);
 	bh_disc_event(&s->disc, code, p, len, bh_now_ns());
+}
+
+static void hci_acl(void *ctx, uint16_t handle, uint16_t flags, const uint8_t *data, size_t len)
+{
+	struct bh_service *s = ctx;
+	bh_dm_acl(s->dm, handle, flags, data, len);
 }
 
 static void hci_state(void *ctx, enum bh_hci_state state)
 {
 	struct bh_service *s = ctx;
 	bh_disc_hci_state(&s->disc, state, bh_now_ns());
+	bh_dm_state(s->dm, state);
 	if (state == BH_HCI_READY && !s->present)
 		set_present(s, true);
 	else
-		changed(s);
+		bh_sv_changed(s);
 }
 
 // ---- discovery's callbacks ----
@@ -176,7 +168,7 @@ static void disc_device(void *ctx, const struct bh_device *d, enum bh_dev_change
 static void disc_active(void *ctx, bool on)
 {
 	(void)on;
-	changed(ctx);
+	bh_sv_changed(ctx);
 }
 
 static void disc_random(void *ctx, size_t len)
@@ -187,6 +179,19 @@ static void disc_random(void *ctx, size_t len)
 		bh_disc_random(&s->disc, buf, len, bh_now_ns());
 	else
 		bh_disc_random(&s->disc, buf, 0, bh_now_ns()); // discovery asks again
+}
+
+static void disc_heard(void *ctx, const uint8_t addr[6], bool random, bool connectable, int8_t rssi)
+{
+	struct bh_service *s = ctx;
+	(void)rssi;
+	bh_dm_heard(s->dm, addr, random, connectable);
+}
+
+static bool disc_identity(void *ctx, uint8_t addr[6], bool *random)
+{
+	struct bh_service *s = ctx;
+	return bh_dm_identity(s->dm, addr, random);
 }
 
 // ---- the transport ----
@@ -201,6 +206,7 @@ static void later(struct bh_service *s)
 static void lose_controller(struct bh_service *s)
 {
 	memset(s->votes, 0, sizeof s->votes);
+	bh_dm_down(s->dm, s->stopping ? -ESHUTDOWN : -ENODEV);
 	bh_disc_reset(&s->disc);
 	set_present(s, false);
 	bh_transport_close(s->transport);
@@ -219,14 +225,14 @@ static void t_rx(void *ctx, const uint8_t *h4, size_t len)
 	if (s->trace)
 		trace(s, '>', h4, len);
 	bh_hci_rx(&s->hci, h4, len, bh_now_ns());
-	settle(s);
+	bh_sv_settle(s);
 }
 
 static void t_link(void *ctx, bool up)
 {
 	struct bh_service *s = ctx;
 	bh_hci_link(&s->hci, up, bh_now_ns());
-	settle(s);
+	bh_sv_settle(s);
 }
 
 static void t_blocked(void *ctx, bool blocked)
@@ -238,22 +244,22 @@ static void t_blocked(void *ctx, bool blocked)
 		bh_disc_stop(&s->disc, bh_now_ns());
 	}
 	apply_block(s);
-	changed(s);
-	settle(s);
+	bh_sv_changed(s);
+	bh_sv_settle(s);
 }
 
 static void t_lost(void *ctx)
 {
 	struct bh_service *s = ctx;
 	bh_hci_lost(&s->hci, bh_now_ns());
-	settle(s);
+	bh_sv_settle(s);
 }
 
 static void t_gone(void *ctx)
 {
 	struct bh_service *s = ctx;
 	lose_controller(s);
-	settle(s);
+	bh_sv_settle(s);
 }
 
 static void open_controller(void *arg)
@@ -284,15 +290,21 @@ struct bh_service *bh_service_new(struct bh_loop *loop, const char *controller, 
 	s->spec = controller;
 	s->trace = trace_packets;
 	const struct bh_hci_io hio = { .ctx = s, .send = hci_send, .cmd_done = hci_done, .event = hci_event,
-				       .state = hci_state };
+				       .state = hci_state, .acl_rx = hci_acl };
 	bh_hci_init(&s->hci, &hio);
-	const struct bh_disc_io dio = { .ctx = s, .device = disc_device, .active = disc_active, .random = disc_random };
+	const struct bh_disc_io dio = { .ctx = s, .device = disc_device, .active = disc_active, .random = disc_random,
+					.heard = disc_heard, .identity = disc_identity };
 	bh_disc_init(&s->disc, &s->hci, &dio);
 	char host[256] = "";
 	if (gethostname(host, sizeof host - 1) != 0)
 		host[0] = 0;
 	bh_utf8_clean(s->adapter.name, sizeof s->adapter.name, (const uint8_t *)host, strlen(host));
 	bh_hci_set_name(&s->hci, s->adapter.name, strlen(s->adapter.name));
+	s->dm = bh_dm_new(s);
+	if (!s->dm) {
+		free(s);
+		return NULL;
+	}
 	return s;
 }
 
@@ -300,22 +312,32 @@ bool bh_service_failed(const struct bh_service *s) { return s->failed; }
 
 void bh_service_free(struct bh_service *s)
 {
+	bh_service_end(s);
+	if (s->last_resort > 0)
+		bh_loop_cancel(s->loop, s->last_resort);
 	if (s->timer > 0)
 		bh_loop_cancel(s->loop, s->timer);
 	if (s->reopen > 0)
 		bh_loop_cancel(s->loop, s->reopen);
 	bh_transport_close(s->transport);
+	bh_dm_free(s->dm);
 	free(s);
 }
 
 void bh_service_start(struct bh_service *s)
 {
+	bh_dm_start(s->dm);
 	open_controller(s);
 	if (!s->transport && !s->failed)
 		fprintf(stderr, "bluehend: no controller yet, waiting for it\n");
 }
 
-static void give_up(void *arg) { bh_loop_quit(((struct bh_service *)arg)->loop); }
+static void give_up(void *arg)
+{
+	struct bh_service *s = arg;
+	s->last_resort = 0;
+	bh_loop_quit(s->loop);
+}
 
 void bh_service_shutdown(struct bh_service *s)
 {
@@ -324,13 +346,11 @@ void bh_service_shutdown(struct bh_service *s)
 	memset(s->votes, 0, sizeof s->votes);
 	bh_disc_stop(&s->disc, bh_now_ns());
 	s->stopping = true;
-	if (!s->transport) {
-		bh_loop_quit(s->loop);
-		return;
-	}
-	bh_hci_block(&s->hci, true, bh_now_ns()); // ends with HCI_Reset
-	bh_loop_timer(s->loop, bh_now_ns() + SHUTDOWN_NS, give_up, s);
-	settle(s);
+	bh_dm_down(s->dm, -ESHUTDOWN);
+	s->last_resort = bh_loop_timer(s->loop, bh_now_ns() + SHUTDOWN_NS, give_up, s);
+	if (s->transport)
+		bh_hci_block(&s->hci, true, bh_now_ns()); // ends with HCI_Reset
+	bh_sv_settle(s);
 }
 
 int bh_service_listen(struct bh_service *s, const struct bh_service_cb *cb)
@@ -366,7 +386,7 @@ static int apply_votes(struct bh_service *s)
 		bh_disc_stop(&s->disc, bh_now_ns());
 	else
 		rc = bh_disc_start(&s->disc, classic, le, bh_now_ns()) ? -EINVAL : 0;
-	changed(s);
+	bh_sv_changed(s);
 	return rc;
 }
 
@@ -380,10 +400,11 @@ int bh_service_power(struct bh_service *s, bool on)
 	if (!on) {
 		memset(s->votes, 0, sizeof s->votes);
 		bh_disc_stop(&s->disc, bh_now_ns());
+		bh_dm_down(s->dm, -ENETDOWN);
 	}
 	apply_block(s);
-	changed(s);
-	settle(s);
+	bh_sv_changed(s);
+	bh_sv_settle(s);
 	return 0;
 }
 
@@ -406,7 +427,7 @@ int bh_service_discover(struct bh_service *s, const void *client, bool classic, 
 		*v = had ? old : (struct vote){ 0 };
 		apply_votes(s);
 	}
-	settle(s);
+	bh_sv_settle(s);
 	return rc;
 }
 
@@ -422,7 +443,7 @@ int bh_service_undiscover(struct bh_service *s, const void *client)
 		return -ENOENT;
 	*v = (struct vote){ 0 };
 	apply_votes(s);
-	settle(s);
+	bh_sv_settle(s);
 	return 0;
 }
 
@@ -430,11 +451,9 @@ void bh_service_client_gone(struct bh_service *s, const void *client) { bh_servi
 
 int bh_service_forget(struct bh_service *s, const struct bh_device *d)
 {
-	uint8_t addr[6];
-	memcpy(addr, d->addr, 6);
-	int rc = bh_disc_remove(&s->disc, addr, d->random) ? -ENOENT : 0;
-	settle(s);
-	return rc;
+	struct bh_device copy = *d; // it may be discovery's own entry, which goes
+	int rc = bh_dev_remove(s, &copy, NULL, NULL);
+	return rc == -EBUSY ? 0 : rc; // it is on its way already
 }
 
 void bh_service_each(struct bh_service *s, void (*fn)(void *, const struct bh_device *), void *ctx)

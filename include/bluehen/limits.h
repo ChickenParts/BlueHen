@@ -202,6 +202,54 @@
 #define BH_STORE_FILE_MAX (1024u + 2u * BH_NAME_MAX + 33u * BH_DEV_UUIDS)
 #endif
 
+// The device manager (daemon/device.h). How long the machine is visible or pairable at
+// most; requests waiting at once; links from devices without a bond at once, and how long
+// one has to pair.
+#ifndef BH_VISIBLE_NS
+#define BH_VISIBLE_NS UINT64_C(180000000000)
+#endif
+#ifndef BH_DEV_OPS
+#define BH_DEV_OPS 16u
+#endif
+#ifndef BH_STRANGERS_MAX
+#define BH_STRANGERS_MAX 2u
+#endif
+#ifndef BH_STRANGER_NS
+#define BH_STRANGER_NS UINT64_C(60000000000)
+#endif
+// How long a bonded device that calls while we are pairable has to begin a pairing
+// before we encrypt with the key we have.
+#ifndef BH_SECURE_GRACE_NS
+#define BH_SECURE_GRACE_NS UINT64_C(2000000000)
+#endif
+// Reconnecting. After an attempt or a link that did not last BH_LINK_STABLE_NS the wait
+// is 1, 2, 4 ... seconds, BH_RECONNECT_MAX_NS at most; a lost classic device is called
+// this many times.
+#ifndef BH_RECONNECT_MAX_NS
+#define BH_RECONNECT_MAX_NS UINT64_C(60000000000)
+#endif
+#ifndef BH_RECONNECT_TRIES
+#define BH_RECONNECT_TRIES 10u
+#endif
+#ifndef BH_LINK_STABLE_NS
+#define BH_LINK_STABLE_NS UINT64_C(30000000000)
+#endif
+// How long an advertisement counts as "it is there", and how long a request waits to
+// hear a device with a private address.
+#ifndef BH_HEARD_NS
+#define BH_HEARD_NS UINT64_C(5000000000)
+#endif
+#ifndef BH_HEAR_WAIT_NS
+#define BH_HEAR_WAIT_NS UINT64_C(20000000000)
+#endif
+// Private addresses: answers kept, and lookups that may be under way at once.
+#ifndef BH_RPA_CACHE
+#define BH_RPA_CACHE 128u
+#endif
+#ifndef BH_RPA_LOOKUPS
+#define BH_RPA_LOOKUPS 4u
+#endif
+
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).
 #ifndef BH_BOUND_OFF
 #define BH_BOUND_OFF(id) 0
