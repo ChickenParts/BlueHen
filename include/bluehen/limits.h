@@ -144,6 +144,19 @@
 #define BH_SMP_TIMEOUT_NS UINT64_C(30000000000) // 3.4; the specification's value
 #endif
 
+// The key store: bonded devices kept for one controller (no more than BH_DEVICES_MAX, and
+// below it so that discovery has room), changes that may wait for the disk, and the
+// largest device file.
+#ifndef BH_BONDS_MAX
+#define BH_BONDS_MAX 64u
+#endif
+#ifndef BH_STORE_QUEUE
+#define BH_STORE_QUEUE 16u
+#endif
+#ifndef BH_STORE_FILE_MAX
+#define BH_STORE_FILE_MAX (1024u + 2u * BH_NAME_MAX + 33u * BH_DEV_UUIDS)
+#endif
+
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).
 #ifndef BH_BOUND_OFF
 #define BH_BOUND_OFF(id) 0
