@@ -278,7 +278,7 @@ struct bh_service *bh_service_new(struct bh_loop *loop, const char *controller, 
 	const struct bh_hci_io hio = { .ctx = s, .send = hci_send, .cmd_done = hci_done, .event = hci_event,
 				       .state = hci_state };
 	bh_hci_init(&s->hci, &hio);
-	const struct bh_disc_io dio = { s, disc_device, disc_active, disc_random };
+	const struct bh_disc_io dio = { .ctx = s, .device = disc_device, .active = disc_active, .random = disc_random };
 	bh_disc_init(&s->disc, &s->hci, &dio);
 	char host[256] = "";
 	if (gethostname(host, sizeof host - 1) != 0)

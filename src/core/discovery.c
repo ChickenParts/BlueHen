@@ -15,6 +15,8 @@
 #define RETRY (1 * SEC)                  // after a command failed
 #define GIAC 0x9E8B33u                   // general inquiry access code, Assigned Numbers 2.1
 #define SCAN_INTERVAL 0x0012             // 11.25 ms, 7.8.10
+// the kinds of LE scan: discovery's, and the one that waits for devices to come back
+enum { SCAN_NONE, SCAN_ACTIVE, SCAN_PASSIVE };
 #define RSSI_NOT_AVAILABLE 127           // 7.7.65.2
 
 // cookie: a tag, the generation and what the command was
@@ -26,6 +28,7 @@ bool bh_disc_active(const struct bh_disc *d) { return d->want_classic || d->want
 static bool ready(const struct bh_disc *d) { return d->hci->state == BH_HCI_READY; }
 static bool want_classic(const struct bh_disc *d) { return d->want_classic && d->hci->bredr; }
 static bool want_le(const struct bh_disc *d) { return d->want_le && d->hci->le; }
+static bool watching(const struct bh_disc *d) { return d->watch && !bh_disc_active(d) && d->hci->le; }
 
 static void report(struct bh_disc *d, const struct bh_device *dev, enum bh_dev_change c)
 {
@@ -91,9 +94,14 @@ static bool step(struct bh_disc *d)
 	// A controller that cannot do both takes turns: after an inquiry LE has its turn.
 	bool turn_over = !d->alternate || !le || d->now >= d->turn_until;
 	bool inquiry_due = classic && !d->inquiring && !d->name_pending && !unnamed && turn_over;
-	bool scan = le && !(d->alternate && (d->inquiring || inquiry_due));
+	int scan = SCAN_NONE;
+	if (le && !(d->alternate && (d->inquiring || inquiry_due)))
+		scan = SCAN_ACTIVE;
+	else if (!held && watching(d))
+		scan = SCAN_PASSIVE;
 
-	if (d->scanning && (!scan || !d->addr_set)) {
+	bool stale = (scan == SCAN_ACTIVE && !d->addr_set) || (scan == SCAN_PASSIVE && d->now >= d->renew_at);
+	if (d->scanning && (scan != d->params || stale)) {
 		const uint8_t off[2] = { 0, 0 };
 		return command(d, K_DISABLE, BH_OP_LE_SET_SCAN_ENABLE, off, 2);
 	}
@@ -111,20 +119,31 @@ static bool step(struct bh_disc *d)
 	}
 	if (!scan || d->scanning)
 		return false;
-	if (!d->have_addr) {
-		if (d->random_asked || !d->io.random)
-			return false;
-		d->random_asked = true;
-		d->io.random(d->io.ctx, 6); // may call bh_disc_random() before it returns
-		return d->have_addr;
+	if (scan == SCAN_ACTIVE) { // a passive scan sends nothing, so it hides nothing
+		if (!d->have_addr) {
+			if (d->random_asked || !d->io.random)
+				return false;
+			d->random_asked = true;
+			d->io.random(d->io.ctx, 6); // may call bh_disc_random() before it returns
+			return d->have_addr;
+		}
+		if (!d->addr_set)
+			return command(d, K_RANDOM, BH_OP_LE_SET_RANDOM_ADDRESS, d->addr, 6);
 	}
-	if (!d->addr_set)
-		return command(d, K_RANDOM, BH_OP_LE_SET_RANDOM_ADDRESS, d->addr, 6);
-	if (!d->params_set) { // 7.8.10: active, interval, window, own address random, accept all
-		static const uint8_t p[7] = { 1, SCAN_INTERVAL, 0, SCAN_INTERVAL, 0, 1, 0 };
-		return command(d, K_PARAMS, BH_OP_LE_SET_SCAN_PARAMETERS, p, sizeof p);
+	if (d->params != scan) { // 7.8.10: type, interval, window, own address type, accept all
+		static const uint8_t active[7] = { 1, SCAN_INTERVAL, 0, SCAN_INTERVAL, 0, 1, 0 };
+		static const uint8_t passive[7] = { 0,
+						    (uint8_t)BH_LE_WATCH_INTERVAL,
+						    (uint8_t)(BH_LE_WATCH_INTERVAL >> 8),
+						    (uint8_t)BH_LE_WATCH_WINDOW,
+						    (uint8_t)(BH_LE_WATCH_WINDOW >> 8),
+						    0,
+						    0 };
+		d->params_sent = (uint8_t)scan;
+		return command(d, K_PARAMS, BH_OP_LE_SET_SCAN_PARAMETERS, scan == SCAN_ACTIVE ? active : passive, 7);
 	}
-	const uint8_t on[2] = { 1, 0 }; // 7.8.11: duplicates kept, for the signal strength
+	// 7.8.11: discovery keeps duplicates, for the signal strength; the watch wants each once
+	const uint8_t on[2] = { 1, scan == SCAN_PASSIVE };
 	return command(d, K_ENABLE, BH_OP_LE_SET_SCAN_ENABLE, on, 2);
 }
 
@@ -199,6 +218,16 @@ void bh_disc_pause(struct bh_disc *d, bool paused, uint64_t now)
 	pump(d);
 }
 
+void bh_disc_watch(struct bh_disc *d, bool on, uint64_t now)
+{
+	d->now = now;
+	if (d->watch == on)
+		return;
+	d->watch = on;
+	d->retry_at = 0;
+	pump(d);
+}
+
 bool bh_disc_quiet(const struct bh_disc *d) { return !d->busy && !d->inquiring && !d->scanning && !d->name_pending; }
 
 void bh_disc_random(struct bh_disc *d, const void *buf, size_t len, uint64_t now)
@@ -241,18 +270,19 @@ void bh_disc_cmd_done(struct bh_disc *d, uint32_t cookie, uint16_t op, int statu
 		d->addr_set = ok;
 		break;
 	case K_PARAMS:
-		d->params_set = ok;
+		d->params = ok ? d->params_sent : SCAN_NONE;
 		break;
 	case K_ENABLE:
 		d->scanning = ok;
-		if (status == BH_ST_COMMAND_DISALLOWED && d->inquiring) {
+		d->renew_at = now + BH_LE_WATCH_RENEW_NS;
+		if (status == BH_ST_COMMAND_DISALLOWED && d->inquiring && d->params == SCAN_ACTIVE) {
 			d->alternate = true;
 			retry = false;
 		}
 		break;
 	case K_DISABLE:
 		d->scanning = false;
-		d->params_set = false;
+		d->params = SCAN_NONE;
 		retry = false;
 		break;
 	case K_INQUIRY:
@@ -299,7 +329,8 @@ static void forget(struct bh_disc *d)
 {
 	d->generation++;
 	d->busy = K_NONE;
-	d->scanning = d->addr_set = d->params_set = d->inquiring = d->name_pending = d->name_ending = false;
+	d->scanning = d->addr_set = d->inquiring = d->name_pending = d->name_ending = false;
+	d->params = SCAN_NONE;
 	d->retry_at = d->turn_until = 0;
 }
 
@@ -321,7 +352,7 @@ void bh_disc_reset(struct bh_disc *d)
 	}
 	wish(d, false, false);
 	forget(d);
-	d->paused = false;
+	d->paused = d->watch = false;
 	d->have_addr = d->random_asked = d->alternate = false;
 }
 
@@ -409,7 +440,7 @@ static void classic_heard(struct bh_disc *d, const uint8_t *addr, const uint8_t 
 	update(d, e, added, changed, rssi);
 }
 
-static void le_heard(struct bh_disc *d, uint8_t addr_type, const uint8_t *addr, const uint8_t *data, size_t len,
+static void to_table(struct bh_disc *d, uint8_t addr_type, const uint8_t *addr, const uint8_t *data, size_t len,
 		     int rssi)
 {
 	bool added;
@@ -421,6 +452,20 @@ static void le_heard(struct bh_disc *d, uint8_t addr_type, const uint8_t *addr, 
 	e->d.le = true;
 	changed |= bh_adv_parse(&e->d, data, len) == 1;
 	update(d, e, added, changed, rssi);
+}
+
+// One advertising report: into the table while discovering, and to whoever waits for a
+// device to come back. `type` (7.7.65.2): 0 ADV_IND, 1 ADV_DIRECT_IND, 2 ADV_SCAN_IND,
+// 3 ADV_NONCONN_IND, 4 SCAN_RSP.
+static void le_heard(struct bh_disc *d, uint8_t type, uint8_t addr_type, const uint8_t *addr, const uint8_t *data,
+		     size_t len, int rssi)
+{
+	// What a passive scan hears is nobody's business while nobody is looking.
+	bool passive = d->scanning && d->params == SCAN_PASSIVE;
+	if (want_le(d) && !BH_BOUND(BH_B_DISC_PASSIVE, passive))
+		to_table(d, addr_type, addr, data, len, rssi);
+	if (d->io.heard && !BH_BOUND(BH_B_DISC_HEARD_PAUSED, d->paused) && !BH_BOUND(BH_B_DISC_HEARD_TYPE, type > 3))
+		d->io.heard(d->io.ctx, addr, addr_type & 1, type <= 1, (int8_t)rssi);
 }
 
 // 7.7.65.2: subevent, number of reports, then per report {event type, address type,
@@ -447,7 +492,7 @@ static void le_reports(struct bh_disc *d, const uint8_t *p, size_t len)
 	at = 2;
 	for (unsigned i = 0; i < count; i++) {
 		size_t dlen = p[at + 8];
-		le_heard(d, p[at + 1], p + at + 2, p + at + 9, dlen, (int8_t)p[at + 9 + dlen]);
+		le_heard(d, p[at], p[at + 1], p + at + 2, p + at + 9, dlen, (int8_t)p[at + 9 + dlen]);
 		at += dlen + 10;
 	}
 }
@@ -494,7 +539,7 @@ void bh_disc_event(struct bh_disc *d, uint8_t code, const uint8_t *p, size_t len
 		break;
 	}
 	case BH_EV_LE_META:
-		if (want_le(d) && len >= 1 && p[0] == BH_LE_EV_ADVERTISING_REPORT)
+		if ((want_le(d) || watching(d)) && len >= 1 && p[0] == BH_LE_EV_ADVERTISING_REPORT)
 			le_reports(d, p, len);
 		return;
 	default:
@@ -556,8 +601,10 @@ uint64_t bh_disc_next(const struct bh_disc *d)
 		earlier(&best, d->name_deadline);
 	// Times already reached would spin a caller while something else holds us back.
 	bool running = d->scanning || d->inquiring || d->name_pending;
-	if (d->retry_at > d->now && (running || (bh_disc_active(d) && !d->paused)))
+	if (d->retry_at > d->now && (running || ((bh_disc_active(d) || watching(d)) && !d->paused)))
 		earlier(&best, d->retry_at);
+	if (d->scanning && d->params == SCAN_PASSIVE && !d->busy && !d->paused && watching(d) && d->renew_at > d->now)
+		earlier(&best, d->renew_at);
 	if (d->alternate && d->want_classic && d->want_le && d->turn_until > d->now)
 		earlier(&best, d->turn_until);
 	return best;

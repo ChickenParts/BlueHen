@@ -4,6 +4,17 @@
 
 #define AIR_RSSI (-40)
 
+// Vol 6 Part B 4.3.3: directed advertising (7.8.5 types 1 and 4) is reported only to a
+// scanner whose own address is the target.
+static bool addressed(const struct btsim *s, const struct btsim *o)
+{
+	if (o->adv.type != 1 && o->adv.type != 4)
+		return true;
+	uint8_t own = s->scan.own_type & 1u;
+	return !BH_BOUND(BH_B_SIM_SCAN_DIRECTED,
+			 o->adv.peer_type != own || memcmp(o->adv.peer, own ? s->random_addr : s->cfg.addr, 6) != 0);
+}
+
 // The i-th thing that could be heard: the scripted peers, then the controllers on the
 // air, described as a peer is. False if it is not there or not doing that.
 static bool candidate(const struct btsim *s, unsigned i, bool le, struct btsim_peer *out)
@@ -18,7 +29,7 @@ static bool candidate(const struct btsim *s, unsigned i, bool le, struct btsim_p
 	memset(out, 0, sizeof *out);
 	out->rssi = AIR_RSSI;
 	if (le) { // what it advertises, under the address it advertises with
-		if (!o->adv.enabled)
+		if (!o->adv.enabled || !addressed(s, o))
 			return false;
 		out->random = o->adv.own_type & 1u;
 		memcpy(out->addr, out->random ? o->random_addr : o->cfg.addr, 6);

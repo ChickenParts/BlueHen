@@ -38,6 +38,11 @@ struct bh_disc_io {
 	void (*device)(void *ctx, const struct bh_device *, enum bh_dev_change);
 	void (*active)(void *ctx, bool on);
 	void (*random)(void *ctx, size_t len); // answered by bh_disc_random(), now or later
+	// An LE advertisement, from the watch's scan or from discovery's: `connectable` says
+	// whether a connection can be asked for (directed advertising to us included). Not
+	// called while paused, nor for scan responses. May call bh_disc_pause(). NULL: nobody
+	// wants to know.
+	void (*heard)(void *ctx, const uint8_t addr[6], bool random, bool connectable, int8_t rssi);
 };
 
 struct bh_disc_entry {
@@ -50,13 +55,14 @@ struct bh_disc_entry {
 struct bh_disc {
 	struct bh_hci *hci;
 	struct bh_disc_io io;
-	uint64_t now, session_start, retry_at, inquiry_deadline, name_deadline, turn_until, resumed_at;
-	bool want_classic, want_le, paused;
+	uint64_t now, session_start, retry_at, inquiry_deadline, name_deadline, turn_until, resumed_at, renew_at;
+	bool want_classic, want_le, paused, watch;
 	bool name_ending; // cancelled; Remote Name Request Complete is still to come
 	bool name_again;  // cancelled for a pause: ask this name again
 	uint8_t busy, generation; // the one command of ours that is unanswered
 	bool pumping, alternate, inquiring, scanning, name_pending;
-	bool random_asked, have_addr, addr_set, params_set;
+	bool random_asked, have_addr, addr_set;
+	uint8_t params, params_sent; // the kind of LE scan the controller has parameters for
 	uint8_t addr[6], name_addr[6];
 	struct bh_disc_entry entries[BH_DEVICES_MAX];
 };
@@ -74,6 +80,13 @@ bool bh_disc_active(const struct bh_disc *);
 // time again. Calling it twice is the same as once. It lasts across a controller reset,
 // and ends with bh_disc_reset().
 void bh_disc_pause(struct bh_disc *, bool paused, uint64_t now);
+// Watch for devices that come back, such as bonded ones that reconnect by advertising:
+// while on and no discovery is active, scan LE passively (nothing is sent) at a low duty
+// cycle and report to heard(). This scan neither adds to the device table nor changes it.
+// Discovery takes precedence, even one without LE; pause applies to both. Neither
+// active() nor bh_disc_active() is about the watch. It lasts until switched off or
+// bh_disc_reset().
+void bh_disc_watch(struct bh_disc *, bool on, uint64_t now);
 // Nothing of discovery's runs in the controller and no command of its is unanswered.
 // After bh_disc_pause(true), this is when a connection can be made. There is no callback:
 // it only changes inside a call into this bh_disc, so ask again after each one (the

@@ -692,6 +692,31 @@ static void t_le_scan(void)
 	CHECK(ev(0, LE(2))[1] == 3);
 }
 
+// Vol 6 Part B 4.3.3: a scanner reports directed advertising only when the target address
+// is its own, the one it scans with.
+static void t_le_scan_directed(void)
+{
+	static const uint8_t other[6] = { 9, 9, 9, 9, 9, 9 }, mine[6] = { 1, 2, 3, 4, 5, 0xC6 };
+	for (uint8_t own = 0; own <= 1; own++) {
+		for (int which = 0; which < 3; which++) { // somebody else, our public, our random
+			setup();
+			cmd(0, BH_OP_LE_SET_RANDOM_ADDRESS, mine, 6);
+			CMD(0, BH_OP_LE_SET_SCAN_PARAMETERS, 0, 0x12, 0, 0x12, 0, own, 0);
+			CMD(0, BH_OP_LE_SET_SCAN_ENABLE, 1, 0);
+			uint8_t p[15] = { 0x20, 0, 0x30, 0, 1, 0, (uint8_t)(which == 2) };
+			memcpy(p + 7, which == 0 ? other : which == 1 ? addr(0) : mine, 6);
+			p[13] = 7;
+			cmd(1, 0x2006, p, sizeof p);
+			CMD(1, 0x200A, 1);
+			clear();
+			run_for(100 * MS);
+			bool for_us = which == 1 + own;
+			CHECK((count(0, LE(2)) > 0) == for_us);
+			CHECK(!for_us || (ev(0, LE(2))[1] == 1 && !memcmp(ev(0, LE(2)) + 3, addr(1), 6)));
+		}
+	}
+}
+
 static void t_adv_refused(void)
 {
 	setup();
@@ -1545,6 +1570,7 @@ int main(void)
 	t_le_connect();
 	t_le_adv_types();
 	t_le_scan();
+	t_le_scan_directed();
 	t_adv_refused();
 	t_le_update();
 	t_discover();

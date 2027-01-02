@@ -713,6 +713,261 @@ static void t_pause_refused(void)
 	}
 }
 
+// ---- the watch for devices that come back ----
+static struct {
+	uint8_t addr[6];
+	bool random, connectable;
+	int rssi;
+} hv[256];
+static int n_heard;
+static bool pause_when_heard;
+static void on_heard(void *ctx, const uint8_t addr[6], bool random, bool connectable, int8_t rssi)
+{
+	(void)ctx;
+	if (n_heard < 256) {
+		memcpy(hv[n_heard].addr, addr, 6);
+		hv[n_heard].random = random;
+		hv[n_heard].connectable = connectable;
+		hv[n_heard].rssi = rssi;
+	}
+	n_heard++;
+	if (pause_when_heard)
+		bh_disc_pause(&D, true, now);
+}
+static int heard_from(uint8_t id)
+{
+	int n = 0;
+	for (int i = 0; i < n_heard && i < 256; i++)
+		n += hv[i].addr[0] == id && hv[i].addr[5] == 0x66;
+	return n;
+}
+static void bring_up_listening(void)
+{
+	bring_up();
+	const struct bh_disc_io io = { .device = on_device, .active = on_active, .random = on_random,
+				       .heard = on_heard };
+	bh_disc_init(&D, &H, &io);
+	n_heard = 0;
+	pause_when_heard = false;
+}
+static void two_le(void)
+{
+	no_peers();
+	struct btsim_peer *p = add_peer(1, false, true, NULL, -50);
+	p->random = true;
+	adv_name(p, "Keyboard");
+	add_peer(2, false, true, NULL, -60);
+	add_peer(3, true, false, "classic", -40);
+	bring_up_listening();
+}
+// The last command with this opcode had these parameters.
+static bool last_params(uint16_t op, const uint8_t *p, size_t n)
+{
+	for (int i = n_sent - 1; i >= 0; i--)
+		if (sent[i].op == op)
+			return sent[i].n == n && !memcmp(sent[i].p, p, n);
+	return false;
+}
+// 1.28 s and 11.25 ms in 0.625 ms units: passive, our public address, everyone.
+static const uint8_t PASSIVE[7] = { 0, 0x00, 0x08, 0x12, 0x00, 0, 0 };
+static const uint8_t ACTIVE[7] = { 1, 0x12, 0x00, 0x12, 0x00, 1, 0 };
+
+static void t_watch(void)
+{
+	two_le();
+	bh_disc_watch(&D, true, now);
+	run_for(2 * SEC);
+	CHECK(last_params(BH_OP_LE_SET_SCAN_PARAMETERS, PASSIVE, 7));
+	CHECK(last_params(BH_OP_LE_SET_SCAN_ENABLE, (const uint8_t[]){ 1, 1 }, 2)); // duplicates filtered
+	CHECK(S.scan.enabled && S.scan.type == 0 && S.scan.filter_dup);
+	// passive sends nothing: no random address is needed, and no inquiry is made
+	CHECK(random_asked == 0 && count_sent(BH_OP_LE_SET_RANDOM_ADDRESS) == 0 && count_sent(BH_OP_INQUIRY) == 0);
+	CHECK(heard_from(1) == 1 && heard_from(2) == 1 && heard_from(3) == 0);
+	for (int i = 0; i < n_heard; i++)
+		CHECK(hv[i].connectable && hv[i].random == (hv[i].addr[0] == 1) &&
+		      hv[i].rssi == (hv[i].addr[0] == 1 ? -50 : -60));
+	// strangers passing by are nobody's business
+	CHECK(devices() == 0 && n_ev == 0 && !bh_disc_active(&D) && active_on == 0);
+	// the controller reports a device once a scan: the scan is started afresh now and then
+	int commands = n_sent;
+	run_for(BH_LE_WATCH_RENEW_NS - 3 * SEC);
+	CHECK(n_sent == commands && heard_from(1) == 1);
+	run_for(2 * SEC);
+	CHECK(heard_from(1) == 2 && heard_from(2) == 2 && count_scan(0) == 1 && count_scan(1) == 2);
+	run_for(10 * BH_LE_WATCH_RENEW_NS);
+	CHECK(heard_from(1) >= 11 && heard_from(1) <= 13);
+	bh_disc_watch(&D, true, now); // again: nothing
+	deliver();
+	bh_disc_watch(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(!S.scan.enabled && bh_disc_quiet(&D) && bh_disc_next(&D) == UINT64_MAX);
+	commands = n_sent;
+	run_for(60 * SEC);
+	CHECK(n_sent == commands);
+}
+
+static void t_watch_and_discovery(void)
+{
+	two_le();
+	bh_disc_watch(&D, true, now);
+	run_for(1 * SEC);
+	// discovery takes over; what the passive scan still says is not for the list
+	bh_disc_start(&D, true, true, now);
+	const uint8_t one[] = { BH_LE_EV_ADVERTISING_REPORT, 1, 0, 0, 9, 0x22, 0x33, 0x44, 0x55, 0x66, 0, (uint8_t)-45 };
+	int before = n_heard;
+	bh_disc_event(&D, BH_EV_LE_META, one, sizeof one, now);
+	CHECK(devices() == 0 && n_heard == before + 1);
+	run_for(1 * SEC);
+	CHECK(last_params(BH_OP_LE_SET_SCAN_PARAMETERS, ACTIVE, 7) && S.scan.type == 1 && !S.scan.filter_dup);
+	CHECK(random_asked == 1 && devices() == 3);
+	// and the daemon still hears who comes back
+	before = heard_from(2);
+	run_for(1 * SEC);
+	CHECK(heard_from(2) > before);
+	bh_disc_stop(&D, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0 && !S.inquiry.running &&
+	      last_params(BH_OP_LE_SET_SCAN_PARAMETERS, PASSIVE, 7));
+	// bonded or not, a passive scan changes nothing in the table
+	struct bh_device was = *dev(2, false);
+	dev(2, false)->bonded = true;
+	was.bonded = true;
+	int events = n_ev;
+	run_for(30 * SEC);
+	CHECK(!memcmp(dev(2, false), &was, sizeof was) && n_ev == events);
+	// any discovery takes precedence, even one that does not scan LE
+	bh_disc_start(&D, true, false, now);
+	before = n_heard;
+	run_for(30 * SEC);
+	CHECK(!S.scan.enabled && n_heard == before && S.inquiry.running);
+	bh_disc_stop(&D, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0);
+	// without a watch discovery ends with nothing running, as before
+	bh_disc_watch(&D, false, now);
+	bh_disc_start(&D, false, true, now);
+	run_for(1 * SEC);
+	bh_disc_watch(&D, true, now); // wished for during discovery: nothing changes
+	int commands = n_sent;
+	run_for(1 * SEC);
+	CHECK(n_sent == commands && S.scan.type == 1);
+	bh_disc_stop(&D, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0);
+}
+
+static void t_watch_paused(void)
+{
+	two_le();
+	bh_disc_watch(&D, true, now);
+	run_for(1 * SEC);
+	bh_disc_pause(&D, true, now);
+	const uint8_t one[] = { BH_LE_EV_ADVERTISING_REPORT, 1, 0, 0, 9, 0x22, 0x33, 0x44, 0x55, 0x66, 0, (uint8_t)-45 };
+	int before = n_heard;
+	bh_disc_event(&D, BH_EV_LE_META, one, sizeof one, now); // on its way when we paused
+	CHECK(n_heard == before && !bh_disc_quiet(&D));
+	run_for(30 * SEC);
+	CHECK(bh_disc_quiet(&D) && !S.scan.enabled && n_heard == before && bh_disc_next(&D) == UINT64_MAX);
+	bh_disc_pause(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0 && n_heard == before + 2);
+	// pausing from within heard(), as one who wants to connect does: the scan ends
+	pause_when_heard = true;
+	const uint8_t two[] = { BH_LE_EV_ADVERTISING_REPORT, 2, 0, 0, 9, 0x22, 0x33, 0x44, 0x55, 0x66, 0, (uint8_t)-45,
+				0, 0, 8, 0x22, 0x33, 0x44, 0x55, 0x66, 0, (uint8_t)-46 };
+	before = n_heard;
+	bh_disc_event(&D, BH_EV_LE_META, two, sizeof two, now);
+	CHECK(n_heard == before + 1);
+	run_for(1 * SEC);
+	CHECK(bh_disc_quiet(&D) && !S.scan.enabled);
+	// stopping discovery while paused leaves the watch to resume
+	pause_when_heard = false;
+	bh_disc_start(&D, false, true, now);
+	bh_disc_stop(&D, now);
+	run_for(1 * SEC);
+	CHECK(!S.scan.enabled);
+	bh_disc_pause(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0);
+}
+
+static void t_watch_controller(void)
+{
+	// switched off and on: the watch goes on
+	two_le();
+	bh_disc_watch(&D, true, now);
+	run_for(1 * SEC);
+	bh_hci_block(&H, true, now);
+	run_for(5 * SEC);
+	CHECK(bh_disc_next(&D) == UINT64_MAX);
+	bh_hci_block(&H, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.scan.type == 0);
+	// gone: over, like discovery
+	bh_disc_reset(&D);
+	bh_hci_lost(&H, now);
+	run_for(5 * SEC);
+	CHECK(H.state == BH_HCI_READY && !S.scan.enabled);
+	// asked for before the controller is there
+	two_le();
+	bh_hci_block(&H, true, now);
+	deliver();
+	bh_disc_watch(&D, true, now);
+	run_for(1 * SEC);
+	bh_hci_block(&H, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled);
+	// a controller without LE
+	two_le();
+	H.le = false;
+	bh_disc_watch(&D, true, now);
+	run_for(30 * SEC);
+	CHECK(n_sent == 0 && bh_disc_next(&D) == UINT64_MAX);
+	// refused commands are tried again, later
+	static const uint16_t ops[] = { BH_OP_LE_SET_SCAN_PARAMETERS, BH_OP_LE_SET_SCAN_ENABLE };
+	for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++) {
+		two_le();
+		fail_op = ops[i];
+		fail_status = 0x1F;
+		fail_left = 1;
+		bh_disc_watch(&D, true, now);
+		run_for(500 * MS);
+		CHECK(count_sent(ops[i]) == 1);
+		run_for(1 * SEC);
+		CHECK(count_sent(ops[i]) == 2 && S.scan.enabled);
+	}
+}
+
+// What of the reports is an advertisement, and which of those can be connected to
+// (7.7.65.2: 0 and 1 connectable, 2 and 3 not, 4 a scan response).
+static void t_watch_reports(void)
+{
+	two_le();
+	bh_disc_watch(&D, true, now);
+	deliver();
+	n_heard = 0;
+	for (uint8_t type = 0; type <= 5; type++) {
+		const uint8_t p[] = { BH_LE_EV_ADVERTISING_REPORT, 1, type, 1, type, 0x22, 0x33, 0x44, 0x55, 0x66, 0,
+				      (uint8_t)-45 };
+		bh_disc_event(&D, BH_EV_LE_META, p, sizeof p, now);
+	}
+	CHECK(n_heard == 4 && devices() == 0);
+	for (int i = 0; i < 4; i++)
+		CHECK(hv[i].addr[0] == i && hv[i].random && hv[i].connectable == (i <= 1) && hv[i].rssi == -45);
+	// nothing is heard once neither a watch nor an LE discovery is wanted
+	bh_disc_watch(&D, false, now);
+	const uint8_t one[] = { BH_LE_EV_ADVERTISING_REPORT, 1, 0, 0, 9, 0x22, 0x33, 0x44, 0x55, 0x66, 0, (uint8_t)-45 };
+	bh_disc_event(&D, BH_EV_LE_META, one, sizeof one, now);
+	CHECK(n_heard == 4);
+	// with nobody to tell, a watch costs nothing and breaks nothing
+	no_peers();
+	add_peer(1, false, true, NULL, -50);
+	bring_up();
+	bh_disc_watch(&D, true, now);
+	run_for(30 * SEC);
+	CHECK(S.scan.enabled && devices() == 0);
+}
+
 // ---- events by hand ----
 static void event(uint8_t code, const uint8_t *p, size_t len)
 {
@@ -927,6 +1182,11 @@ int main(void)
 	t_pause_early();
 	t_pause_reset();
 	t_pause_refused();
+	t_watch();
+	t_watch_and_discovery();
+	t_watch_paused();
+	t_watch_controller();
+	t_watch_reports();
 	t_events();
 	t_table();
 	t_expiry();

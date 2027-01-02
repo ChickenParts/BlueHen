@@ -156,6 +156,8 @@ Starts the controller, queues commands, and counts packet buffers.
 - Fair sending: one busy connection (audio) cannot starve another (a mouse).
 - Discovery: classic inquiry with names, and Low Energy scanning, run together and merged into one device list. A dual-mode device appears once.
 - Random private addresses are used and resolved for Low Energy.
+- Discovery can be paused while a connection is made: it stays on for whoever asked, but runs nothing in the controller.
+- Paired Low Energy devices come back by advertising. While nobody is discovering, a passive scan with a low duty cycle waits for them; it sends nothing and notes nothing about other devices.
 - Everything is gated on what the controller says it supports.
 
 Limits (connections, channels, queue lengths, reassembly size) are compile-time constants in one header, each overridable with `-D`.

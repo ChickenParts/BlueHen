@@ -49,6 +49,20 @@
 #ifndef BH_LE_TURN_NS
 #define BH_LE_TURN_NS UINT64_C(10240000000) // LE scan time when it cannot run during an inquiry
 #endif
+// The passive scan that waits for devices to come back (discovery.h), in 0.625 ms units:
+// 11.25 ms of every 1.28 s, the values GAP recommends for scanning in the background
+// (TGAP(scan_slow_window1) and TGAP(scan_slow_interval1), Core 6.0 Vol 3 Part C Table
+// A.1). The controller filters duplicates, so the scan is started afresh now and then to
+// hear again from a device that is still there.
+#ifndef BH_LE_WATCH_INTERVAL
+#define BH_LE_WATCH_INTERVAL 2048u
+#endif
+#ifndef BH_LE_WATCH_WINDOW
+#define BH_LE_WATCH_WINDOW 18u
+#endif
+#ifndef BH_LE_WATCH_RENEW_NS
+#define BH_LE_WATCH_RENEW_NS UINT64_C(10240000000)
+#endif
 #ifndef BH_TX_QUEUE
 #define BH_TX_QUEUE 64u // packets a transport holds while its channel is full
 #endif
