@@ -271,7 +271,7 @@ static void scan_commands(struct btsim *s, uint16_t op, const uint8_t *a)
 		btsim_cc(s, op, ST_INVALID, NULL, 0);
 		return;
 	}
-	if (a[0] == 1 && BH_BOUND(BH_B_SIM_SCAN_ADDR, s->scan.own_type == 1 && !s->random_set)) {
+	if (a[0] == 1 && BH_BOUND(BH_B_SIM_SCAN_ADDR, !btsim_has_own_address(s, s->scan.own_type))) {
 		btsim_cc(s, op, ST_INVALID, NULL, 0);
 		return;
 	}
@@ -346,7 +346,8 @@ bool btsim_scan_cmd(struct btsim *s, uint16_t op, const uint8_t *a)
 		break;
 	}
 	case BH_OP_LE_SET_RANDOM_ADDRESS: // 7.8.4
-		if (BH_BOUND(BH_B_SIM_RANDOM_DISALLOW, s->adv.enabled || s->scan.enabled)) {
+		if (BH_BOUND(BH_B_SIM_RANDOM_DISALLOW, s->adv.enabled || s->scan.enabled) ||
+		    BH_BOUND(BH_B_SIM_RANDOM_INITIATING, s->creating.pending)) {
 			btsim_cc(s, op, ST_DISALLOWED, NULL, 0);
 		} else {
 			memcpy(s->random_addr, a, 6);
@@ -373,7 +374,7 @@ bool btsim_scan_cmd(struct btsim *s, uint16_t op, const uint8_t *a)
 		break;
 	}
 	case OP(0x08, 0x000A): // 7.8.9
-		if (a[0] == 1 && BH_BOUND(BH_B_SIM_ADV_ADDR, (s->adv.own_type & 1u) && !s->random_set)) {
+		if (a[0] == 1 && BH_BOUND(BH_B_SIM_ADV_ADDR, !btsim_has_own_address(s, s->adv.own_type))) {
 			btsim_cc(s, op, ST_INVALID, NULL, 0);
 			break;
 		}

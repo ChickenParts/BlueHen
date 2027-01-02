@@ -79,6 +79,15 @@ struct bh_hci {
 	bool le, bredr, have_bdaddr;
 	bool ssp, secure_connections; // classic pairing: the controller let us switch them on
 	uint8_t bdaddr[6]; // least significant byte first, as HCI carries it
+	// The one LE random address register (7.8.4), which discovery and connections share:
+	// what the controller last accepted, unless a change is on its way.
+	uint8_t random_addr[6];
+	bool random_known;
+	bool random_scanning; // a scan that holds the register at an address of discovery's
+	bool random_held;     // a connection is being made from own_static
+	// The owner's static random address (bh_link_own_address), kept across resets.
+	uint8_t own_static[6];
+	bool have_own_static;
 	uint8_t class_of_device[3];
 	uint16_t acl_len, acl_pkts, le_acl_len, le_acl_pkts;
 	uint8_t accept_size;

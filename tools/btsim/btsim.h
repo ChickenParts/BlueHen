@@ -55,6 +55,9 @@ struct btsim_cfg {
 	bool legacy_pin;  // pairs with a PIN even when both ends have Simple Pairing on
 	bool no_ssp;      // lists Simple Pairing and refuses it, like an older controller
 	bool no_sc;       // the same for Secure Connections
+	// LE only, without a public address: Read_BD_ADDR answers zeroes and whatever would
+	// use that address is refused. `addr` still tells the controllers apart.
+	bool no_public_addr;
 };
 
 struct btsim_stats {

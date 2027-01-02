@@ -231,6 +231,9 @@ static int cmd_add(struct bh_hci *h, uint16_t op, const void *params, size_t ple
 		return -BH_E_INVAL;
 	if (BH_BOUND(BH_B_CMD_QFULL, h->qn >= BH_CMD_QUEUE))
 		return -BH_E_AGAIN;
+	// What the random address register holds is not known until the controller answers.
+	if (op == BH_OP_LE_SET_RANDOM_ADDRESS)
+		h->random_known = false;
 	struct bh_hci_cmd_ent *e = &h->q[h->qn++];
 	memset(e, 0, sizeof *e);
 	e->op = op;
@@ -493,6 +496,9 @@ static void forget_controller(struct bh_hci *h)
 {
 	h->le = h->bredr = h->have_bdaddr = h->ssp = h->secure_connections = false;
 	memset(h->bdaddr, 0, sizeof h->bdaddr);
+	// A reset empties the register, and ends what used it. The owner's address stays.
+	memset(h->random_addr, 0, sizeof h->random_addr);
+	h->random_known = h->random_scanning = h->random_held = false;
 	memset(h->supported, 0, sizeof h->supported);
 	memset(h->features, 0, sizeof h->features);
 	memset(h->le_features, 0, sizeof h->le_features);
@@ -640,11 +646,27 @@ static void set_credits(struct bh_hci *h, unsigned n)
 	h->credits = BH_BOUND(BH_B_NCMD_CLAMP, n > BH_MAX_CREDITS) ? BH_MAX_CREDITS : n;
 }
 
+// The random address register after command `i`, which the controller accepted, unless
+// another that sets it is still queued.
+static void random_accepted(struct bh_hci *h, unsigned i)
+{
+	const struct bh_hci_cmd_ent *e = &h->q[i];
+	if (e->plen != sizeof h->random_addr)
+		return;
+	for (unsigned k = i + 1; k < h->qn; k++)
+		if (BH_BOUND(BH_B_RANDOM_QUEUED, h->q[k].op == BH_OP_LE_SET_RANDOM_ADDRESS))
+			return;
+	memcpy(h->random_addr, e->params, sizeof h->random_addr);
+	h->random_known = true;
+}
+
 static void cmd_completed(struct bh_hci *h, unsigned i, int status, const uint8_t *ret, size_t rl)
 {
 	uint16_t op = h->q[i].op;
 	uint32_t cookie = h->q[i].cookie;
 	bool internal = h->q[i].internal;
+	if (op == BH_OP_LE_SET_RANDOM_ADDRESS && BH_BOUND(BH_B_RANDOM_REFUSED, status == 0))
+		random_accepted(h, i);
 	q_remove(h, i);
 	h->st.cmds_done++;
 	if (internal) {

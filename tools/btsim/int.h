@@ -33,6 +33,13 @@
 #define ST_INSUFFICIENT BH_ST_INSUFFICIENT_SECURITY
 #define ST_MIC_FAILURE 0x3D
 
+// Whether the controller has the own address of this Own_Address_Type (7.8.9, 7.8.11,
+// 7.8.12): public needs a public address, random one that has been set.
+static inline bool btsim_has_own_address(const struct btsim *s, uint8_t own_type)
+{
+	return own_type & 1u ? s->random_set : !s->cfg.no_public_addr;
+}
+
 #define MS UINT64_C(1000000)
 #define SLOT UINT64_C(625000)
 #define REPORT_GAP (10 * MS)          // between inquiry results

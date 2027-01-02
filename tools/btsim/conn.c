@@ -446,6 +446,10 @@ static void create_le(struct btsim *s, uint16_t op, const uint8_t *a) // 7.8.12
 		btsim_cs(s, op, ST_DISALLOWED);
 		return;
 	}
+	if (BH_BOUND(BH_B_SIM_CREATE_ADDR, !btsim_has_own_address(s, a[12]))) {
+		btsim_cs(s, op, ST_INVALID);
+		return;
+	}
 	for (unsigned i = 0; s->air && a[4] == 0 && i < s->air->n; i++) {
 		const struct btsim *o = s->air->dev[i];
 		bool random = a[5] & 1u;

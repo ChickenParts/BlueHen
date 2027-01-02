@@ -61,7 +61,7 @@ struct bh_disc {
 	bool name_again;  // cancelled for a pause: ask this name again
 	uint8_t busy, generation; // the one command of ours that is unanswered
 	bool pumping, alternate, inquiring, scanning, name_pending;
-	bool random_asked, have_addr, addr_set;
+	bool random_asked, have_addr;
 	uint8_t params, params_sent; // the kind of LE scan the controller has parameters for
 	uint8_t addr[6], name_addr[6];
 	struct bh_disc_entry entries[BH_DEVICES_MAX];

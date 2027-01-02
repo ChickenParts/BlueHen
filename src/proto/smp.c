@@ -628,22 +628,24 @@ static void random_bytes(struct bh_smp_slot *s, enum job job, size_t n)
 	s->req.len = n;
 	submit(s, job);
 }
-static void local_address(const struct bh_smp_slot *s, uint8_t addr[6]) { memcpy(addr, s->smp->hci->bdaddr, 6); }
+// Without a public address the link was made with the static random one; a link made
+// with neither has none, and nothing can be computed for it.
+static bool no_address(const struct bh_smp_slot *s)
+{
+	return !BH_BOUND(BH_B_SMP_OWN_STATIC, s->own_random) && !s->smp->hci->have_bdaddr;
+}
 // A and B of f5 and f6: the initiator's address and the responder's, with their types.
 static void addresses(const struct bh_smp_slot *s, uint8_t a[7], uint8_t b[7])
 {
-	uint8_t own[6];
-	local_address(s, own);
-	bh_smp_address_block(s->central ? a : b, own, false);
+	bh_smp_address_block(s->central ? a : b, s->own_addr, s->own_random);
 	bh_smp_address_block(s->central ? b : a, s->peer_addr, s->peer_random);
 }
 // c1 of 2.2.3, both steps with TK; `value` is our random number or the other's.
 static void c1(struct bh_smp_slot *s, enum job job, const uint8_t value[16])
 {
-	uint8_t own[6], p1[16], p2[16];
-	local_address(s, own);
-	const uint8_t *ia = s->central ? own : s->peer_addr, *ra = s->central ? s->peer_addr : own;
-	uint8_t iat = s->central ? 0 : s->peer_random, rat = s->central ? s->peer_random : 0;
+	uint8_t p1[16], p2[16];
+	const uint8_t *ia = s->central ? s->own_addr : s->peer_addr, *ra = s->central ? s->peer_addr : s->own_addr;
+	uint8_t iat = s->central ? s->own_random : s->peer_random, rat = s->central ? s->peer_random : s->own_random;
 	bh_smp_c1_blocks(p1, p2, s->preq, s->pres, iat, ia, rat, ra);
 	if (job == J_C1 || job == J_VERIFY_C1)
 		bh_smp_c1_step(&s->req, s->secrets.tk, value, p1);
@@ -1049,8 +1051,8 @@ static void send_keys(struct bh_smp_slot *s)
 		uint8_t pdu[17] = { IDENTITY_INFORMATION };
 		send(s, pdu, 17);
 		pdu[0] = IDENTITY_ADDRESS;
-		pdu[1] = 0; // public
-		local_address(s, pdu + 2);
+		pdu[1] = s->own_random; // 3.6.5: 0 public, 1 static random
+		memcpy(pdu + 2, s->own_addr, 6);
 		send(s, pdu, 8);
 	}
 	s->deadline = s->smp->now + BH_SMP_TIMEOUT_NS;
@@ -1227,7 +1229,7 @@ static void pairing_request(struct bh_smp_slot *s, const uint8_t *pdu)
 		send_code(s, PAIRING_FAILED, REPEATED_ATTEMPTS);
 		return;
 	}
-	if (s->req.busy || BH_BOUND(BH_B_SMP_NO_ADDRESS_THERE, !p->hci->have_bdaddr)) {
+	if (s->req.busy || BH_BOUND(BH_B_SMP_NO_ADDRESS_THERE, no_address(s))) {
 		send_code(s, PAIRING_FAILED, UNSPECIFIED);
 		if (asked) {
 			end(s, IDLE);
@@ -1512,6 +1514,8 @@ static void opened(void *arg, int ch, uint16_t mtu)
 	s->owes_done = s->driving = s->asked_by_us = false;
 	memcpy(s->peer_addr, l->addr, 6);
 	s->peer_random = l->random;
+	memcpy(s->own_addr, l->own_addr, 6);
+	s->own_random = l->own_random;
 }
 
 static void closed(void *arg, int ch, int reason)
@@ -1603,7 +1607,7 @@ int bh_smp_pair(struct bh_smp *p, uint16_t handle, enum bh_io_cap cap, uint64_t 
 		return rc;
 	if (waiting(p, l->addr, l->random))
 		return -BH_E_AGAIN;
-	if (BH_BOUND(BH_B_SMP_NO_ADDRESS, !p->hci->have_bdaddr))
+	if (BH_BOUND(BH_B_SMP_NO_ADDRESS, no_address(s)))
 		return -BH_E_NODEV;
 	s->cap = (uint8_t)cap;
 	s->asked_by_us = true;

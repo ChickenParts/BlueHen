@@ -42,8 +42,8 @@ struct bh_smp_slot {
 	uint32_t expect;  // the codes the peer may send now
 	uint32_t have;    // what has arrived or been worked out
 	uint64_t deadline, ask_deadline, encrypt_at;
-	uint8_t peer_addr[6];
-	bool peer_random;
+	uint8_t peer_addr[6], own_addr[6];
+	bool peer_random, own_random; // our own: as the link was made (bh_link.own_addr)
 	uint8_t preq[7], pres[7];
 	uint8_t pkx[32], pky[32], peer_pkx[32], peer_pky[32]; // most significant byte first
 	uint8_t ltk_rand[8]; // what the controller asked with

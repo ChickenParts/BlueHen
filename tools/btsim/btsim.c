@@ -117,6 +117,8 @@ void btsim_features(const struct btsim *s, uint8_t page, uint8_t out[8])
 		out[0] = 0x04;
 		out[3] = 0x40;
 		out[4] = 0x40;
+		if (s->cfg.no_public_addr)
+			out[4] |= 0x20; // BR/EDR Not Supported: BR/EDR would need a BD_ADDR
 		out[6] = 0x09;
 		out[7] = 0x80;
 	} else if (page == 1) {
@@ -255,8 +257,9 @@ static void info_commands(struct btsim *s, uint16_t op, const uint8_t *a)
 		r[3] = BTSIM_ACL_PKTS;
 		n = 7;
 		break;
-	case BH_OP_READ_BD_ADDR:
-		memcpy(r, s->cfg.addr, 6);
+	case BH_OP_READ_BD_ADDR: // 7.4.6: all zeroes without a public address
+		if (!s->cfg.no_public_addr)
+			memcpy(r, s->cfg.addr, 6);
 		n = 6;
 		break;
 	case BH_OP_READ_CLASS_OF_DEVICE:

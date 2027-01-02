@@ -717,6 +717,50 @@ static void t_le_scan_directed(void)
 	}
 }
 
+// A controller with no public address (7.4.6 answers zeroes) is LE only, and what would
+// use that address is refused (7.8.9, 7.8.11 and 7.8.12).
+static void t_no_public_address(void)
+{
+	static const uint8_t ra[6] = { 1, 2, 3, 4, 5, 0xC6 };
+	setup();
+	D[0].s.cfg.no_public_addr = true;
+	clear();
+	cmd(0, BH_OP_READ_BD_ADDR, NULL, 0);
+	cmd(0, BH_OP_READ_LOCAL_FEATURES, NULL, 0);
+	static const uint8_t zero[6];
+	CHECK(D[0].count == 2 && status_of(0, BH_OP_READ_BD_ADDR) == 0 && !memcmp(D[0].pk[0] + 7, zero, 6));
+	CHECK(D[0].pk[1][7 + 4] & 0x20); // BR/EDR Not Supported
+	// scanning and connecting from the public address
+	CMD(0, BH_OP_LE_SET_SCAN_PARAMETERS, 0, 0x12, 0, 0x12, 0, 0, 0);
+	CMD(0, BH_OP_LE_SET_SCAN_ENABLE, 1, 0);
+	CHECK(status_of(0, BH_OP_LE_SET_SCAN_ENABLE) == 0x12 && !D[0].s.scan.enabled);
+	le_create(0, 0, 0, addr(1));
+	CHECK(status_of(0, BH_OP_LE_CREATE_CONNECTION) == 0x12 && !D[0].s.creating.pending);
+	adv_start(0, 0, 0, NULL);
+	CHECK(status_of(0, 0x200A) == 0x12 && !D[0].s.adv.enabled);
+	// from a random address that has not been set
+	uint8_t p[25] = { 0x60, 0, 0x30, 0, 0, 0 };
+	memcpy(p + 6, addr(1), 6);
+	p[12] = 1;
+	p[13] = 0x18;
+	p[15] = 0x28;
+	p[19] = 100;
+	cmd(0, BH_OP_LE_CREATE_CONNECTION, p, sizeof p);
+	CHECK(status_of(0, BH_OP_LE_CREATE_CONNECTION) == 0x12 && !D[0].s.creating.pending);
+	cmd(0, BH_OP_LE_SET_RANDOM_ADDRESS, ra, 6);
+	CHECK(status_of(0, BH_OP_LE_SET_RANDOM_ADDRESS) == 0);
+	cmd(0, BH_OP_LE_CREATE_CONNECTION, p, sizeof p);
+	CHECK(status_of(0, BH_OP_LE_CREATE_CONNECTION) == 0 && D[0].s.creating.pending);
+	// 7.8.4: not while initiating
+	cmd(0, BH_OP_LE_SET_RANDOM_ADDRESS, addr(1), 6);
+	CHECK(status_of(0, BH_OP_LE_SET_RANDOM_ADDRESS) == 0x0C && !memcmp(D[0].s.random_addr, ra, 6));
+	adv_start(1, 0, 0, NULL);
+	settle();
+	CHECK(count(1, LE(1)) == 1 && !memcmp(ev(1, LE(1)) + 5, ra, 6) && ev(1, LE(1))[4] == 1);
+	cmd(0, BH_OP_LE_SET_RANDOM_ADDRESS, addr(1), 6); // and again afterwards
+	CHECK(status_of(0, BH_OP_LE_SET_RANDOM_ADDRESS) == 0);
+}
+
 static void t_adv_refused(void)
 {
 	setup();
@@ -1571,6 +1615,7 @@ int main(void)
 	t_le_adv_types();
 	t_le_scan();
 	t_le_scan_directed();
+	t_no_public_address();
 	t_adv_refused();
 	t_le_update();
 	t_discover();

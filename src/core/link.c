@@ -21,7 +21,19 @@ enum { OWE_NOTHING, OWE_WANTED, OWE_SENT };
 
 // cookie: a tag, what the command was, and the slot's serial number
 #define TAG 0xC1000000u
-enum { K_SCAN = 1, K_CREATE, K_ACCEPT, K_REJECT, K_CANCEL, K_DISCONNECT, K_KEY_SIZE, K_ENCRYPT, K_LTK, K_UPDATE };
+enum {
+	K_SCAN = 1,
+	K_CREATE,
+	K_ACCEPT,
+	K_REJECT,
+	K_CANCEL,
+	K_DISCONNECT,
+	K_KEY_SIZE,
+	K_ENCRYPT,
+	K_LTK,
+	K_UPDATE,
+	K_ADDRESS
+};
 
 #define KEY_SIZE 16
 #define PACKET_TYPES 0xCC18 // 7.1.5: DM1 DH1 DM3 DH3 DM5 DH5, and no EDR type ruled out
@@ -59,6 +71,13 @@ static void slot_take(struct bh_links *l, struct bh_link_slot *s, uint8_t state)
 	memset(s, 0, sizeof *s);
 	s->state = state;
 	s->serial = ++l->serial;
+	// the address links are made with: the controller's, or without one the owner's
+	if (l->hci->have_bdaddr) {
+		memcpy(s->pub.own_addr, l->hci->bdaddr, 6);
+	} else if (l->hci->have_own_static) {
+		memcpy(s->pub.own_addr, l->hci->own_static, 6);
+		s->pub.own_random = true;
+	}
 }
 
 static void slot_free(struct bh_link_slot *s) { memset(s, 0, sizeof *s); }
@@ -98,6 +117,13 @@ static struct bh_link_slot *calling(struct bh_links *l)
 	return NULL;
 }
 
+// The slot is done with calling: discovery may have the random address register again.
+static void release(struct bh_links *l, const struct bh_link_slot *s)
+{
+	if (s->state == L_CALLING && s->pub.kind == BH_LE)
+		l->hci->random_held = false;
+}
+
 // ---- telling the owner ----
 // The slot is freed first: the callback may use it again.
 static void fail(struct bh_links *l, struct bh_link_slot *s, int status)
@@ -105,6 +131,7 @@ static void fail(struct bh_links *l, struct bh_link_slot *s, int status)
 	enum bh_link_kind kind = s->pub.kind;
 	uint8_t addr[6];
 	memcpy(addr, s->pub.addr, 6);
+	release(l, s);
 	slot_free(s);
 	if (l->io.failed)
 		l->io.failed(l->io.ctx, kind, addr, status);
@@ -213,7 +240,8 @@ static void pump(struct bh_links *l)
 	l->retry_at = 0;
 	for (unsigned i = 0; i < BH_CONN_MAX; i++) {
 		struct bh_link_slot *s = &l->slots[i];
-		if (ready(l) && s->cancel == OWE_WANTED)
+		// no connection to cancel while the address is still being set
+		if (ready(l) && s->cancel == OWE_WANTED && !BH_BOUND(BH_B_OWN_CANCEL_EARLY, s->addressing))
 			cancel_send(l, s);
 		if (ready(l) && s->drop == OWE_WANTED && l->now >= s->not_before)
 			drop_send(l, s);
@@ -245,6 +273,61 @@ void bh_links_init(struct bh_links *l, struct bh_hci *hci, const struct bh_link_
 	l->io = *io;
 }
 
+// Core 6.0 Vol 6 Part B 1.3.2.1: the two most significant bits set, and the other 46 not
+// all zeros nor all ones.
+static bool static_random(const uint8_t a[6])
+{
+	unsigned zeros = 0, ones = 0;
+	for (int i = 0; i < 6; i++) {
+		uint8_t random = i == 5 ? 0x3F : 0xFF;
+		zeros += !(a[i] & random);
+		ones += (a[i] & random) == random;
+	}
+	return (a[5] & 0xC0) == 0xC0 && zeros < 6 && ones < 6;
+}
+
+int bh_link_own_address(struct bh_links *l, const uint8_t addr[6])
+{
+	if (addr && BH_BOUND(BH_B_OWN_STATIC, !static_random(addr)))
+		return -BH_E_INVAL;
+	const struct bh_link_slot *s = calling(l);
+	if (s && BH_BOUND(BH_B_OWN_CHANGE_BUSY, s->pub.kind == BH_LE))
+		return -BH_E_AGAIN;
+	memset(l->hci->own_static, 0, sizeof l->hci->own_static);
+	if (addr)
+		memcpy(l->hci->own_static, addr, sizeof l->hci->own_static);
+	l->hci->have_own_static = addr != NULL;
+	return 0;
+}
+
+// Whether LE connections are made from the owner's static address.
+static bool from_static(const struct bh_hci *h)
+{
+	return !BH_BOUND(BH_B_OWN_PUBLIC, h->have_bdaddr) && h->have_own_static;
+}
+
+static bool register_is_ours(const struct bh_hci *h)
+{
+	return h->random_known && !memcmp(h->random_addr, h->own_static, sizeof h->own_static);
+}
+
+// 7.8.12: scan interval and window, no accept list, peer type and address, own address
+// type, intervals, latency, timeout, event lengths.
+static int le_create_send(struct bh_links *l, uint16_t serial, const uint8_t addr[6], bool random)
+{
+	uint8_t p[25] = { 0 };
+	put16(p, BH_LE_CONNECT_SCAN_INTERVAL);
+	put16(p + 2, BH_LE_CONNECT_SCAN_WINDOW);
+	p[5] = random;
+	memcpy(p + 6, addr, 6);
+	p[12] = from_static(l->hci);
+	put16(p + 13, BH_LE_INTERVAL_MIN);
+	put16(p + 15, BH_LE_INTERVAL_MAX);
+	put16(p + 17, BH_LE_LATENCY);
+	put16(p + 19, BH_LE_SUPERVISION);
+	return command(l, K_CREATE, serial, BH_OP_LE_CREATE_CONNECTION, p, sizeof p);
+}
+
 int bh_link_connect(struct bh_links *l, enum bh_link_kind kind, const uint8_t addr[6], bool random, uint64_t now)
 {
 	l->now = now;
@@ -265,6 +348,7 @@ int bh_link_connect(struct bh_links *l, enum bh_link_kind kind, const uint8_t ad
 		return -BH_E_NOBUFS;
 	uint16_t serial = (uint16_t)(l->serial + 1);
 	int rc;
+	bool addressing = false;
 	if (kind == BH_CLASSIC) { // 7.1.5: address, packet types, repetition mode R2, reserved,
 				  // no clock offset, role switch allowed
 		uint8_t p[13] = { 0 };
@@ -273,18 +357,16 @@ int bh_link_connect(struct bh_links *l, enum bh_link_kind kind, const uint8_t ad
 		p[8] = 2;
 		p[12] = 1;
 		rc = command(l, K_CREATE, serial, BH_OP_CREATE_CONNECTION, p, sizeof p);
-	} else { // 7.8.12: scan interval and window, no accept list, peer type and address,
-		 // our public address, intervals, latency, timeout, event lengths
-		uint8_t p[25] = { 0 };
-		put16(p, BH_LE_CONNECT_SCAN_INTERVAL);
-		put16(p + 2, BH_LE_CONNECT_SCAN_WINDOW);
-		p[5] = random;
-		memcpy(p + 6, addr, 6);
-		put16(p + 13, BH_LE_INTERVAL_MIN);
-		put16(p + 15, BH_LE_INTERVAL_MAX);
-		put16(p + 17, BH_LE_LATENCY);
-		put16(p + 19, BH_LE_SUPERVISION);
-		rc = command(l, K_CREATE, serial, BH_OP_LE_CREATE_CONNECTION, p, sizeof p);
+	} else if (from_static(l->hci)) {
+		// A scan under another address has the register, and it cannot be changed now.
+		if (BH_BOUND(BH_B_OWN_SCANNING, l->hci->random_scanning && !register_is_ours(l->hci)))
+			return -BH_E_AGAIN;
+		// The address first; the connection when the controller has taken it.
+		addressing = BH_BOUND(BH_B_OWN_ADDRESS_FIRST, !register_is_ours(l->hci));
+		rc = addressing ? command(l, K_ADDRESS, serial, BH_OP_LE_SET_RANDOM_ADDRESS, l->hci->own_static, 6)
+				: le_create_send(l, serial, addr, random);
+	} else {
+		rc = le_create_send(l, serial, addr, random);
 	}
 	if (rc)
 		return rc;
@@ -294,6 +376,9 @@ int bh_link_connect(struct bh_links *l, enum bh_link_kind kind, const uint8_t ad
 	s->pub.random = random;
 	memcpy(s->pub.addr, addr, 6);
 	s->deadline = now + BH_CONNECT_TIMEOUT_NS;
+	s->addressing = addressing;
+	if (kind == BH_LE && from_static(l->hci))
+		l->hci->random_held = true;
 	return 0;
 }
 
@@ -524,6 +609,25 @@ static void slot_done(struct bh_links *l, struct bh_link_slot *s, int kind, int 
 		      size_t len)
 {
 	switch (kind) {
+	case K_ADDRESS: {
+		if (s->state != L_CALLING || !s->addressing)
+			break;
+		s->addressing = false;
+		if (BH_BOUND(BH_B_OWN_REFUSED, status != 0)) {
+			fail(l, s, status);
+			break;
+		}
+		if (BH_BOUND(BH_B_OWN_CANCELLED, s->cancel != OWE_NOTHING)) {
+			fail(l, s, BH_ST_UNKNOWN_CONNECTION);
+			break;
+		}
+		uint16_t serial = s->serial;
+		int rc = le_create_send(l, serial, s->pub.addr, s->pub.random);
+		// there is room, the answered command's: only a broken transport is left
+		if (rc && s->serial == serial)
+			fail(l, s, BH_R_RESET);
+		break;
+	}
 	case K_CREATE:
 		if (s->state == L_CALLING && status != 0)
 			fail(l, s, status);
@@ -606,6 +710,7 @@ static void came_up(struct bh_links *l, struct bh_link_slot *s, uint16_t handle)
 		return;
 	}
 	bool given_up = s->cancel != OWE_NOTHING;
+	release(l, s);
 	s->state = L_UP;
 	s->pub.used = true;
 	s->cancel = OWE_NOTHING;

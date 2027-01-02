@@ -451,12 +451,17 @@ static void finish(void) { run_for(3 * SEC); }
 // ---- setting up ----
 static struct btsim_cfg CFG[STACKS];
 static bool NO_SC[STACKS], NO_LEGACY[STACKS];
-static const uint8_t *addr(int i) { return S[i].sim.cfg.addr; }
+// A side whose controller has no public address has the owner's static random one.
+static bool STATIC_ONLY[STACKS];
+static const uint8_t STATIC_ADDR[STACKS][6] = { { 0x0A, 0x52, 0x53, 0x54, 0x55, 0xC7 },
+						{ 0x0B, 0x62, 0x63, 0x64, 0x65, 0xE8 } };
+static const uint8_t *addr(int i) { return STATIC_ONLY[i] ? STATIC_ADDR[i] : S[i].sim.cfg.addr; }
 
 static void fresh(void)
 {
 	memset(CFG, 0, sizeof CFG);
 	memset(NO_SC, 0, sizeof NO_SC);
+	memset(STATIC_ONLY, 0, sizeof STATIC_ONLY);
 	memset(NO_LEGACY, 0, sizeof NO_LEGACY);
 	memset(&C, 0, sizeof C);
 	on_done_hook = NULL;
@@ -475,6 +480,7 @@ static void boot(void)
 	for (int i = 0; i < STACKS; i++) {
 		struct stack *s = &S[i];
 		memcpy(CFG[i].addr, (const uint8_t[]){ (uint8_t)(1 + i), 0x11, 0x22, 0x33, 0x44, 0x02 }, 6);
+		CFG[i].no_public_addr = STATIC_ONLY[i];
 		btsim_init(&s->sim, &CFG[i], to_host, s);
 		btsim_air_join(&air, &s->sim);
 		const struct bh_hci_io hio = { .ctx = s, .send = to_controller, .cmd_done = h_done, .event = h_event,
@@ -484,6 +490,8 @@ static void boot(void)
 		const struct bh_pair_io pio = { .ctx = s, .ask = p_ask, .done = p_done, .bond = p_bond };
 		bh_hci_init(&s->hci, &hio);
 		bh_links_init(&s->links, &s->hci, &lio);
+		if (STATIC_ONLY[i])
+			CHECK(bh_link_own_address(&s->links, STATIC_ADDR[i]) == 0);
 		bh_l2cap_init(&s->l2cap, &s->hci, &s->links);
 		bh_smp_init(&s->smp, &s->l2cap, &s->links, &CRYPTO, &pio);
 		bh_smp_secure_connections(&s->smp, !NO_SC[i]);
@@ -505,11 +513,15 @@ static void connect_as(int central)
 	adv[13] = 7;
 	uint8_t data[32] = { 3, 2, 0x01, 0x06 };
 	const uint8_t on = 1;
+	if (STATIC_ONLY[p]) { // it advertises with the only address it has
+		adv[5] = 1;
+		CHECK(bh_hci_cmd(&S[p].hci, BH_OP_LE_SET_RANDOM_ADDRESS, STATIC_ADDR[p], 6, 0x100) == 0);
+	}
 	CHECK(bh_hci_cmd(&S[p].hci, 0x2006, adv, sizeof adv, 0x100) == 0);
 	CHECK(bh_hci_cmd(&S[p].hci, 0x2008, data, sizeof data, 0x100) == 0);
 	CHECK(bh_hci_cmd(&S[p].hci, 0x200A, &on, 1, 0x100) == 0);
 	settle();
-	CHECK(bh_link_connect(&S[central].links, BH_LE, addr(p), false, now) == 0);
+	CHECK(bh_link_connect(&S[central].links, BH_LE, addr(p), STATIC_ONLY[p], now) == 0);
 	settle();
 	CHECK(S[A].handle && S[B].handle);
 }
@@ -859,7 +871,7 @@ static void check_models(int a, int b, bool sc_a, bool sc_b)
 	CHECK(encrypted(A) && encrypted(B) && same_keys(sc));
 	CHECK(S[A].got.authenticated == (m != JUST_WORKS) && S[B].got.authenticated == (m != JUST_WORKS));
 	for (int i = 0; i < STACKS; i++) {
-		CHECK(!S[i].got.random && !memcmp(S[i].got.addr, addr(!i), 6));
+		CHECK(S[i].got.random == STATIC_ONLY[!i] && !memcmp(S[i].got.addr, addr(!i), 6));
 		CHECK(!S[i].got.has_irk && !S[i].got.has_link_key); // neither has an IRK to give
 		CHECK(bh_link_find(&S[i].links, S[i].handle)->key_size == 16);
 	}
@@ -909,6 +921,25 @@ static void t_models(bool sc_a, bool sc_b, bool later)
 			if (a == b)
 				check_reconnection();
 		}
+}
+
+// With a static random address on one side or both: it is what the pairing functions are
+// computed over and what is given as the identity.
+static void t_static_identities(void)
+{
+	for (int which = 1; which <= 3; which++)
+		for (int sc = 0; sc < 2; sc++)
+			for (int io = 0; io < ALL_IO; io++) {
+				fresh();
+				STATIC_ONLY[A] = which & 1;
+				STATIC_ONLY[B] = which & 2;
+				check_models(io, io, sc, sc);
+				for (int i = 0; i < STACKS; i++) {
+					const struct bh_link *l = bh_link_find(&S[i].links, S[i].handle);
+					CHECK(l->own_random == STATIC_ONLY[i] && !memcmp(l->own_addr, addr(i), 6));
+				}
+				check_reconnection();
+			}
 }
 
 // ---- who may start what ----
@@ -2299,6 +2330,7 @@ int main(void)
 	t_failed_unheard();
 	t_after_the_end();
 	t_no_address();
+	t_static_identities();
 	t_no_bonding();
 	t_eviction();
 	return check_done();

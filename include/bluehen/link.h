@@ -18,6 +18,11 @@ struct bh_link {
 	uint8_t addr[6]; // least significant byte first
 	bool random;     // LE only: the address is a random one
 	uint8_t key_size; // classic: 16 once encrypted; LE: 0 until bh_link_le_key_size()
+	// The address we made the link with, and its type, as LE pairing needs it: the
+	// controller's public address, or, without one, the static random address of
+	// bh_link_own_address(). All zeroes: neither.
+	uint8_t own_addr[6];
+	bool own_random;
 };
 
 // A status or reason is an HCI code (>= 0) or BH_R_* (< 0). Callbacks may be NULL; a
@@ -44,6 +49,7 @@ struct bh_link_slot {
 	uint8_t state, cancel, drop, keysize; // what this slot is, and three commands it may owe
 	uint8_t drop_reason, tries;
 	bool timed_out, encrypting, ltk_asked, weak, need_sc;
+	bool addressing; // the controller is being given our address; then it is called
 	uint16_t serial; // tells this use of the slot from the ones before
 	uint64_t deadline, not_before;
 };
@@ -60,10 +66,18 @@ struct bh_links {
 };
 
 void bh_links_init(struct bh_links *, struct bh_hci *, const struct bh_link_io *);
+// For a controller without a public address (bh_hci.have_bdaddr false): the static random
+// address (Core 6.0 Vol 6 Part B 1.3.2.1) that LE connections are made from, which the
+// owner keeps so that bonded devices find us again; NULL: none. A controller with a
+// public address uses that, and this one is not used. Call it before
+// bh_disc_watch(), which listens under it. 0, -BH_E_INVAL (not a static random address)
+// or -BH_E_AGAIN (a connection is being made).
+int bh_link_own_address(struct bh_links *, const uint8_t addr[6]);
 // Start a connection; up() or failed() follows. One can be made at a time.
 // 0, -BH_E_NODEV (not ready), -BH_E_INVAL (the controller has no such radio),
-// -BH_E_AGAIN (one is being made, or no room for the command), -BH_E_EXIST (already
-// connected) or -BH_E_NOBUFS (no free link).
+// -BH_E_AGAIN (one is being made, no room for the command, or discovery is scanning under
+// another address: pause it), -BH_E_EXIST (already connected) or -BH_E_NOBUFS (no free
+// link).
 int bh_link_connect(struct bh_links *, enum bh_link_kind, const uint8_t addr[6], bool random, uint64_t now);
 // Give up the connection being made, if any: failed() follows. If it came up first,
 // up() is followed by down().

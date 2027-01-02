@@ -28,6 +28,16 @@ bool bh_disc_active(const struct bh_disc *d) { return d->want_classic || d->want
 static bool ready(const struct bh_disc *d) { return d->hci->state == BH_HCI_READY; }
 static bool want_classic(const struct bh_disc *d) { return d->want_classic && d->hci->bredr; }
 static bool want_le(const struct bh_disc *d) { return d->want_le && d->hci->le; }
+// The scan's own address type: the temporary one while discovering, and without a public
+// address there is no other.
+static bool scans_from_random(const struct bh_disc *d, int scan)
+{
+	return scan == SCAN_ACTIVE || !d->hci->have_bdaddr;
+}
+static bool register_holds(const struct bh_disc *d, const uint8_t addr[6])
+{
+	return d->hci->random_known && !BH_BOUND(BH_B_DISC_REGISTER, memcmp(d->hci->random_addr, addr, 6) != 0);
+}
 static bool watching(const struct bh_disc *d) { return d->watch && !bh_disc_active(d) && d->hci->le; }
 
 static void report(struct bh_disc *d, const struct bh_device *dev, enum bh_dev_change c)
@@ -100,7 +110,9 @@ static bool step(struct bh_disc *d)
 	else if (!held && watching(d))
 		scan = SCAN_PASSIVE;
 
-	bool stale = (scan == SCAN_ACTIVE && !d->addr_set) || (scan == SCAN_PASSIVE && d->now >= d->renew_at);
+	// A new session has a new address: a scan under the old one ends.
+	bool stale = (scan == SCAN_ACTIVE && !(d->have_addr && register_holds(d, d->addr))) ||
+		     (scan == SCAN_PASSIVE && d->now >= d->renew_at);
 	if (d->scanning && (scan != d->params || stale)) {
 		const uint8_t off[2] = { 0, 0 };
 		return command(d, K_DISABLE, BH_OP_LE_SET_SCAN_ENABLE, off, 2);
@@ -119,32 +131,48 @@ static bool step(struct bh_disc *d)
 	}
 	if (!scan || d->scanning)
 		return false;
-	if (scan == SCAN_ACTIVE) { // a passive scan sends nothing, so it hides nothing
-		if (!d->have_addr) {
-			if (d->random_asked || !d->io.random)
-				return false;
-			d->random_asked = true;
-			d->io.random(d->io.ctx, 6); // may call bh_disc_random() before it returns
-			return d->have_addr;
+	bool own_random = scans_from_random(d, scan);
+	if (own_random) {
+		const uint8_t *from = d->hci->own_static; // a passive scan sends nothing: be ourselves
+		if (scan == SCAN_ACTIVE || !d->hci->have_own_static) {
+			if (!d->have_addr) {
+				if (d->random_asked || !d->io.random)
+					return false;
+				d->random_asked = true;
+				d->io.random(d->io.ctx, 6); // may call bh_disc_random() before it returns
+				return d->have_addr;
+			}
+			from = d->addr;
 		}
-		if (!d->addr_set)
-			return command(d, K_RANDOM, BH_OP_LE_SET_RANDOM_ADDRESS, d->addr, 6);
+		if (!register_holds(d, from)) {
+			// a connection is being made from what is there
+			if (BH_BOUND(BH_B_DISC_HELD, d->hci->random_held)) {
+				d->retry_at = d->now + RETRY;
+				return false;
+			}
+			return command(d, K_RANDOM, BH_OP_LE_SET_RANDOM_ADDRESS, from, 6);
+		}
 	}
 	if (d->params != scan) { // 7.8.10: type, interval, window, own address type, accept all
 		static const uint8_t active[7] = { 1, SCAN_INTERVAL, 0, SCAN_INTERVAL, 0, 1, 0 };
-		static const uint8_t passive[7] = { 0,
+		uint8_t passive[7] = { 0,
 						    (uint8_t)BH_LE_WATCH_INTERVAL,
 						    (uint8_t)(BH_LE_WATCH_INTERVAL >> 8),
 						    (uint8_t)BH_LE_WATCH_WINDOW,
 						    (uint8_t)(BH_LE_WATCH_WINDOW >> 8),
-						    0,
+						    own_random,
 						    0 };
 		d->params_sent = (uint8_t)scan;
 		return command(d, K_PARAMS, BH_OP_LE_SET_SCAN_PARAMETERS, scan == SCAN_ACTIVE ? active : passive, 7);
 	}
 	// 7.8.11: discovery keeps duplicates, for the signal strength; the watch wants each once
 	const uint8_t on[2] = { 1, scan == SCAN_PASSIVE };
-	return command(d, K_ENABLE, BH_OP_LE_SET_SCAN_ENABLE, on, 2);
+	if (own_random)
+		d->hci->random_scanning = true; // from now: the command is on its way
+	bool sent = command(d, K_ENABLE, BH_OP_LE_SET_SCAN_ENABLE, on, 2);
+	if (!sent && own_random)
+		d->hci->random_scanning = false;
+	return sent;
 }
 
 static struct bh_disc_entry *lookup(struct bh_disc *, const uint8_t addr[6], bool random);
@@ -185,7 +213,7 @@ int bh_disc_start(struct bh_disc *d, bool classic, bool le, uint64_t now)
 		return -BH_E_INVAL;
 	if (!bh_disc_active(d)) { // a new discovery: new address, names asked again
 		d->session_start = now;
-		d->have_addr = d->addr_set = d->random_asked = false;
+		d->have_addr = d->random_asked = false;
 		d->retry_at = d->turn_until = 0;
 		for (unsigned i = 0; i < BH_DEVICES_MAX; i++)
 			d->entries[i].name_tried = false;
@@ -243,7 +271,6 @@ void bh_disc_random(struct bh_disc *d, const void *buf, size_t len, uint64_t now
 		if (address_usable(d, a)) {
 			memcpy(d->addr, a, 6);
 			d->have_addr = true;
-			d->addr_set = false;
 		}
 	}
 	if (!d->have_addr)
@@ -267,7 +294,7 @@ void bh_disc_cmd_done(struct bh_disc *d, uint32_t cookie, uint16_t op, int statu
 	bool ok = status == 0, retry = !ok;
 	switch (kind) {
 	case K_RANDOM:
-		d->addr_set = ok;
+		// the core knows what the register holds
 		break;
 	case K_PARAMS:
 		d->params = ok ? d->params_sent : SCAN_NONE;
@@ -275,6 +302,8 @@ void bh_disc_cmd_done(struct bh_disc *d, uint32_t cookie, uint16_t op, int statu
 	case K_ENABLE:
 		d->scanning = ok;
 		d->renew_at = now + BH_LE_WATCH_RENEW_NS;
+		if (!ok)
+			d->hci->random_scanning = false;
 		if (status == BH_ST_COMMAND_DISALLOWED && d->inquiring && d->params == SCAN_ACTIVE) {
 			d->alternate = true;
 			retry = false;
@@ -282,6 +311,7 @@ void bh_disc_cmd_done(struct bh_disc *d, uint32_t cookie, uint16_t op, int statu
 		break;
 	case K_DISABLE:
 		d->scanning = false;
+		d->hci->random_scanning = false;
 		d->params = SCAN_NONE;
 		retry = false;
 		break;
@@ -329,7 +359,7 @@ static void forget(struct bh_disc *d)
 {
 	d->generation++;
 	d->busy = K_NONE;
-	d->scanning = d->addr_set = d->inquiring = d->name_pending = d->name_ending = false;
+	d->scanning = d->inquiring = d->name_pending = d->name_ending = false;
 	d->params = SCAN_NONE;
 	d->retry_at = d->turn_until = 0;
 }
