@@ -21,15 +21,19 @@ Python nor Bumble.
   and has the peer type ours by writing its input. It never prints a key, PIN or passkey.
 - `smp_host.c` is our stack up to LE pairing, as central or advertising peripheral, playing
   the person the same way. It never prints a key or passkey.
+- `svc_host.c` is our stack up to SDP and GATT: it browses the peer and prints what it
+  found, or waits to be browsed.
 - `run.sh` runs the above, has `bluehend` find a Bumble peer of each kind, and has
   `l2cap_host` open and answer a channel on PSM 1 and take an LE peripheral's request for
   other connection parameters. It then pairs `ssp_host` with Bumble in both directions
 (numeric comparison, passkey either way, just works, refusal, PIN), authenticates again
 with the bond, and checks that both ends hold the same link key, printing only whether they
-do. Last, it pairs `smp_host` with Bumble over LE: every ability against every ability,
+do. Then it pairs `smp_host` with Bumble over LE: every ability against every ability,
   with and without Secure Connections, in both roles, then a reconnection with the stored
   keys; and refusals. Bumble's keys are compared with ours, and only whether they are equal
-  printed.
+  printed. Last, `svc_host` browses a Bumble peer with services of each kind, more than it
+keeps in one case and with small packets in another, and Bumble browses `svc_host`, over
+SDP and over GATT; both sides' results are compared line for line.
 
 **Keys that `peer.py` prints are test keys.** They come from pairings with virtual
 controllers. Do not use `peer.py` with a real device you care about: it writes the keys
@@ -56,5 +60,7 @@ controllers alone.
   central does. Bumble as peripheral answers with the key the central gave, so when we are
   central the reconnection fails with a wrong key: `run.sh` expects that, having checked
   that both ends hold both keys.
+- It reads the error code of an SDP_ERROR_RSP as little-endian, where SDP is big-endian
+  (Core 6.0 Vol 3 Part B 4): `run.sh` expects its 512 for our 0x0002.
 - When its person says that two numbers differ, Bumble gives "Confirm Value Failed" as
   the reason rather than "Numeric Comparison Failed" (3.5.5).

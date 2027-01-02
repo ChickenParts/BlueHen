@@ -259,6 +259,12 @@ target_compile_definitions(smp_host PRIVATE _GNU_SOURCE)
 target_link_libraries(smp_host PRIVATE bh_proto bh_core bh_transport bh_rt bh_crypto)
 add_dependencies(check smp_host)
 
+# And up to SDP and GATT.
+add_executable(svc_host tests/interop/svc_host.c daemon/port_none.c)
+target_compile_definitions(svc_host PRIVATE _GNU_SOURCE)
+target_link_libraries(svc_host PRIVATE bh_proto bh_core bh_transport bh_rt)
+add_dependencies(check svc_host)
+
 # Against Bumble, an independent stack (tests/interop/README.md). `check` does not need it.
 set(BLUEHEN_BUMBLE "" CACHE PATH "Python environment with Bumble, for the interop target")
 if(BLUEHEN_BUMBLE)
@@ -266,8 +272,8 @@ if(BLUEHEN_BUMBLE)
 		COMMAND sh ${CMAKE_SOURCE_DIR}/tests/interop/run.sh ${BLUEHEN_BUMBLE}
 			$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>
 			$<TARGET_FILE:l2cap_host> $<TARGET_FILE:ssp_host>
-			$<TARGET_FILE:smp_host>
-		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host smp_host USES_TERMINAL VERBATIM)
+			$<TARGET_FILE:smp_host> $<TARGET_FILE:svc_host>
+		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host USES_TERMINAL VERBATIM)
 else()
 	add_custom_target(interop
 		COMMAND ${CMAKE_COMMAND} -E echo

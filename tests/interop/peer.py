@@ -25,12 +25,14 @@ import subprocess
 import sys
 import threading
 
-from bumble import hci, l2cap, pairing
+from bumble import gatt, hci, l2cap, pairing, sdp
 from bumble.controller import Controller
-from bumble.core import AdvertisingData, PhysicalTransport
+from bumble.core import UUID, AdvertisingData, PhysicalTransport
 from bumble.device import Device, DeviceConfiguration
+from bumble.device import Peer as Remote
 from bumble.keys import MemoryKeyStore
 from bumble.link import LocalLink
+from bumble.profiles.gap import GenericAccessService
 from bumble.transport import open_transport
 from bumble.transport.common import AsyncPipeSink
 
@@ -234,18 +236,133 @@ async def ask_parameters(peer):
         peer.report('l2cap_params', ok=False, why=str(error))
 
 
+# ---- services ----
+# What --offer puts in the peer. run.sh writes out what a browse of each must report.
+CLASSIC_ID = (1, 0x004C, 0x200E, 0x0102)  # vendor ID source, vendor, product, version
+PNP_ID = bytes([2, 0x6D, 0x04, 0x23, 0xB0, 0x07, 0x00])  # USB, 046d:b023, version 7
+LONG_NAME = 'bumble-le with a name that takes several reads'
+APPEARANCE = 0x03C2  # Mouse
+OWN_UUID = '12345678-1234-5678-1234-56789abcdef0'
+
+
+def numbered(i):
+    return f'f0000000-0000-4000-8000-0000000000{i:02x}'
+
+
+def sdp_record(handle, classes, browse=True, channel=None, more=()):
+    element = sdp.DataElement
+    attributes = [
+        sdp.ServiceAttribute(0x0000, element.unsigned_integer_32(handle)),
+        sdp.ServiceAttribute(0x0001, element.sequence([element.uuid(UUID(c)) for c in classes])),
+    ]
+    if channel:
+        attributes.append(sdp.ServiceAttribute(0x0004, element.sequence([
+            element.sequence([element.uuid(UUID('0100'))]),
+            element.sequence([element.uuid(UUID('0003')), element.unsigned_integer_8(channel)])])))
+    if browse:
+        attributes.append(sdp.ServiceAttribute(0x0005, element.sequence([element.uuid(UUID('1002'))])))
+    return attributes + [sdp.ServiceAttribute(number, value) for number, value in more]
+
+
+def sdp_records(offer):
+    element = sdp.DataElement
+    if offer == 'nobrowse':  # no public browse group: only the protocol lists
+        return {0x10000: sdp_record(0x10000, ['1101'], browse=False, channel=3)}
+    source, vendor, product, version = CLASSIC_ID
+    identification = [(0x0200, element.unsigned_integer_16(0x0103)),
+                      (0x0201, element.unsigned_integer_16(vendor)),
+                      (0x0202, element.unsigned_integer_16(product)),
+                      (0x0203, element.unsigned_integer_16(version)),
+                      (0x0204, element.boolean(True)),
+                      (0x0205, element.unsigned_integer_16(source))]
+    records = {0x10000: sdp_record(0x10000, ['1200'], more=identification)}
+    classes = [['110b'], ['110e', '110f'], [OWN_UUID], ['110e']] if offer == 'few' else \
+        [[numbered(i)] for i in range(48)]  # more than one response holds
+    for number, ids in enumerate(classes, 0x10001):
+        records[number] = sdp_record(number, ids, channel=number & 0x1F or 1)
+    return records
+
+
+def read_only(uuid, value):
+    return gatt.Characteristic(uuid, gatt.Characteristic.Properties.READ, gatt.Characteristic.READABLE, value)
+
+
+def gatt_services(offer):
+    services = [GenericAccessService(LONG_NAME, APPEARANCE),
+                gatt.Service('180A', [read_only('2A50', PNP_ID)])]
+    if offer == 'few':
+        services += [gatt.Service('180F', [read_only('2A19', bytes([80]))]),
+                     gatt.Service(OWN_UUID, [read_only(numbered(1), b'x')])]
+    else:
+        services += [gatt.Service(numbered(i), [read_only('2A19', bytes([i]))]) for i in range(40)]
+    return services
+
+
+def plain(element):
+    """A data element as JSON can show it."""
+    if element.type in (sdp.DataElement.SEQUENCE, sdp.DataElement.ALTERNATIVE):
+        return [plain(e) for e in element.value]
+    if element.type == sdp.DataElement.UUID:
+        return element.value.to_hex_str('-').lower()
+    return int(element.value)
+
+
+def record(attributes):
+    return {f'{a.id:04x}': plain(a.value) for a in attributes}
+
+
+async def browse_sdp(peer, connection, mtu):
+    """Asks the other side everything SDP can ask."""
+    client = sdp.Client(connection, mtu)
+    await client.connect()
+    group = [UUID('1002')]
+    peer.report('sdp_handles', handles=list(await client.search_services(group)))
+    for attributes in await client.search_attributes(group, [(0, 0xFFFF)]):
+        peer.report('sdp_found', record=record(attributes))
+    peer.report('sdp_attributes', record=record(await client.get_attributes(0x10000, [0x0001, (0x0200, 0x0203)])))
+    try:
+        await client.get_attributes(0x20000, [(0, 0xFFFF)])
+        peer.report('sdp_unknown_handle', error=None)
+    except Exception as error:
+        peer.report('sdp_unknown_handle', error=int(getattr(error, 'error_code', -1)))
+    await client.disconnect()
+    peer.report('browsed')
+
+
+async def browse_gatt(peer, connection, mtu):
+    """Discovers the other side's services and characteristics and reads them."""
+    remote = Remote(connection)
+    if mtu:
+        peer.report('gatt_mtu', mtu=await remote.request_mtu(mtu))
+    for service in await remote.discover_services():
+        characteristics = []
+        for characteristic in await remote.discover_characteristics(service=service):
+            value = await characteristic.read_value()
+            characteristics.append([characteristic.uuid.to_hex_str('-').lower(), int(characteristic.properties),
+                                    value.hex()])
+        peer.report('gatt_service', uuid=service.uuid.to_hex_str('-').lower(), characteristics=characteristics)
+    try:
+        await remote.gatt_client.write_value(3, b'x', with_response=True)
+        peer.report('gatt_write', error=None)
+    except Exception as error:
+        peer.report('gatt_write', error=int(getattr(error, 'error_code', -1)))
+    peer.report('browsed')
+
+
 class Peer:
     """A Bumble host over one controller (`source` and `sink` of H4 packets). Its events
     go to `report`."""
 
     def __init__(self, source, sink, *, kind, io='none', sc=True, mitm=True, refuse=False,
-                 forget=False, silent_after=None, pin=None, passkey=None, name=None, report=None):
+                 forget=False, silent_after=None, pin=None, passkey=None, name=None, report=None,
+                 gap_service=True):
         self.kind = kind
         self.report = report = report or emit
         if pin is not None:
             io = 'keyboard'  # Bumble types a PIN only into a keyboard
         self.delegate = Delegate(IO[io], report, refuse=refuse, pin=pin, passkey=passkey)
         config = DeviceConfiguration(
+            gap_service_enabled=gap_service,
             name=name or NAMES[kind],
             address=hci.Address(LE_ADDRESS),
             class_of_device=CLASS_OF_DEVICE,
@@ -402,11 +519,18 @@ async def run(args):
 
         peer = Peer(source, sink, kind=args.kind, io=args.io, sc=bool(args.sc),
                     mitm=bool(args.mitm), refuse=args.refuse, forget=args.forget,
-                    silent_after=args.silent_after, pin=args.pin, passkey=args.passkey)
+                    silent_after=args.silent_after, pin=args.pin, passkey=args.passkey,
+                    gap_service=not args.offer)
         if args.l2cap_serve:
             serve_echo(peer)
         if args.l2cap_params:
             peer.device.on('connection', lambda connection: start_task(ask_parameters(peer)))
+        if args.offer and args.kind == 'classic':
+            peer.device.sdp_service_records = sdp_records(args.offer)
+        elif args.offer:
+            peer.device.add_services(gatt_services(args.offer))
+        if args.att_mtu:
+            peer.device.gatt_server.max_mtu = args.att_mtu
         await peer.start()
         if args.l2cap_echo_to:
             start_task(echo_to(peer, args.l2cap_echo_to))
@@ -423,6 +547,10 @@ async def run(args):
                 connection = await peer.connect(address, public=kind != 'random')
                 if args.pair:
                     await peer.pair(connection)
+                if args.browse:
+                    browse = browse_sdp if args.kind == 'classic' else browse_gatt
+                    await browse(peer, connection, args.browse_mtu)
+                    await connection.disconnect()
 
             start_task(initiate())
         await stop.wait()
@@ -458,6 +586,11 @@ def main():
                         help='answer nothing from this step on: ' + ', '.join(STEPS))
     parser.add_argument('--initiate', metavar='ADDR[/random]', help='connect to it')
     parser.add_argument('--pair', action='store_true', help='with --initiate: then pair and encrypt')
+    parser.add_argument('--offer', choices=('few', 'many', 'nobrowse'), help='services to have')
+    parser.add_argument('--browse', action='store_true',
+                        help='with --initiate: ask what it offers, then disconnect')
+    parser.add_argument('--browse-mtu', type=int, default=0, help='the MTU to ask with')
+    parser.add_argument('--att-mtu', type=int, help='the largest ATT MTU the peer takes')
     parser.add_argument('--l2cap-serve', action='store_true', help='echo on L2CAP PSM 1')
     parser.add_argument('--l2cap-echo-to', metavar='ADDR', help='connect to it and have PSM 1 echo')
     parser.add_argument('--l2cap-params', action='store_true',

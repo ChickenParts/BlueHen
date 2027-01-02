@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host smp_host
+# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host
 # BUMBLE is a Python environment with Bumble installed. `ninja interop` runs this.
 set -u
-bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6 smp=$7
+bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6 smp=$7 svc=$8
 here=$(cd "$(dirname "$0")" && pwd)
 python=$bumble/bin/python
 export PYTHONDONTWRITEBYTECODE=1
@@ -320,5 +320,106 @@ done
 # not "Numeric Comparison Failed" (3.5.5), so we cannot know that a person said no.
 le_pairing "smp: we are paired, the peer says the numbers differ" serve "--io yesno --refuse" "" none \
 	'pair failed encrypted=0'
+
+# ---- services ----
+# services NAME "PEER-OPTIONS" "HOST-ARGS" HOST-WANT PEER-WANT
+# What svc_host printed about the peer (its lines but ready, up and down) must be
+# HOST-WANT, and what the peer reported about us (its sdp_ and gatt_ events) PEER-WANT,
+# both exactly.
+services() {
+	name=$1 popts=$2 hargs=$3 want=$4 peer_want=$5
+	ok=1
+	case $hargs in
+	serve*) # we listen before the peer calls
+		# shellcheck disable=SC2086
+		"$python" "$here/peer.py" --listen "$dir/hci.sock" --btsim "$btsim" $popts \
+			--initiate 02:00:00:00:00:01 --browse </dev/null >"$dir/peer.log" 2>&1 &
+		peer_pid=$!
+		if wait_for '"ready"' cat "$dir/peer.log"; then
+			# shellcheck disable=SC2086
+			"$svc" "h4:$dir/hci.sock" $hargs >"$dir/daemon.log" 2>&1 && ok=0
+			wait_for '"browsed"' cat "$dir/peer.log" || ok=1
+		fi
+		;;
+	*)
+		# shellcheck disable=SC2086
+		"$python" "$here/peer.py" --listen "$dir/hci.sock" --btsim "$btsim" $popts </dev/null >"$dir/peer.log" 2>&1 &
+		peer_pid=$!
+		if wait_for '"ready"' cat "$dir/peer.log"; then
+			# shellcheck disable=SC2086
+			"$svc" "h4:$dir/hci.sock" $hargs >"$dir/daemon.log" 2>&1 && ok=0
+		fi
+		;;
+	esac
+	got=$(grep -v -e '^ready$' -e '^up$' -e '^down ' "$dir/daemon.log" 2>/dev/null)
+	[ "$got" = "$want" ] || ok=1
+	got=$(grep -e '"event": "sdp_' -e '"event": "gatt_' "$dir/peer.log" 2>/dev/null)
+	[ "$got" = "$peer_want" ] || ok=1
+	result $ok "$name"
+	if [ $ok != 0 ]; then
+		cat "$dir/peer.log" "$dir/daemon.log" 2>/dev/null
+	fi
+	stop
+}
+u16() { printf 'uuid 0000%s-0000-1000-8000-00805f9b34fb\n' "$@"; }
+numbered() { # first last
+	n=$1
+	while [ "$n" -le "$2" ]; do
+		printf 'uuid f0000000-0000-4000-8000-0000000000%02x\n' "$n"
+		n=$((n + 1))
+	done
+}
+own=12345678-1234-5678-1234-56789abcdef0
+long='bumble-le with a name that takes several reads'
+
+services "sdp: we browse, a few services and the identification" "--kind classic --offer few" \
+	"sdp 02:00:00:00:00:02" "$(u16 1200 110b 110e 110f)
+uuid $own
+count 5
+id 1 004c 200e 0102
+result 0" ''
+services "sdp: we browse more services than we keep, in several responses" "--kind classic --offer many" \
+	"sdp 02:00:00:00:00:02" "$(u16 1200; numbered 0 30)
+count 32 cut
+id 1 004c 200e 0102
+result 0" ''
+services "sdp: we browse a device with no public browse group" "--kind classic --offer nobrowse" \
+	"sdp 02:00:00:00:00:02" "$(u16 1101)
+count 1
+result 0" ''
+services "gatt: we browse, with the name, appearance and PnP ID" "--kind le --offer few" \
+	"gatt C4:F2:17:1A:1D:BB" "$(u16 1801 1800 180a 180f)
+uuid $own
+count 5
+id 2 046d b023 0007
+name $long
+appearance 03c2
+result 0" ''
+services "gatt: we browse more services than we keep, 23 bytes at a time" "--kind le --offer many --att-mtu 23" \
+	"gatt C4:F2:17:1A:1D:BB" "$(u16 1801 1800 180a; numbered 0 28)
+count 32 cut
+id 2 046d b023 0007
+name $long
+appearance 03c2
+result 0" ''
+
+# Bumble reads the error code of an SDP_ERROR_RSP as little-endian; every field of SDP is
+# big-endian (Core 6.0 Vol 3 Part B 4), so its 512 is our 0x0002, invalid record handle.
+sdp_of_us='{"event": "sdp_handles", "handles": [0, 65536]}
+{"event": "sdp_found", "record": {"0000": 0, "0001": ["1000"], "0005": ["1002"], "0200": [256], "0201": 0}}
+{"event": "sdp_found", "record": {"0000": 65536, "0001": ["1200"], "0005": ["1002"], "0200": 259, "0201": 7531, "0202": 582, "0203": 259, "0204": 1, "0205": 2}}
+{"event": "sdp_attributes", "record": {"0001": ["1200"], "0200": 259, "0201": 7531, "0202": 582, "0203": 259}}
+{"event": "sdp_unknown_handle", "error": 512}'
+services "sdp: the peer browses us" "--kind classic" "serve sdp" '' "$sdp_of_us"
+services "sdp: the peer browses us, 48 bytes at a time" "--kind classic --browse-mtu 48" "serve sdp" '' "$sdp_of_us"
+
+# "BlueHen interop host, with a name too long for one response", and a computer
+gatt_of_us='{"event": "gatt_service", "uuid": "1800", "characteristics": [["2a00", 2, "426c756548656e20696e7465726f7020686f73742c20776974682061206e616d6520746f6f206c6f6e6720666f72206f6e6520726573706f6e7365"], ["2a01", 2, "8000"]]}
+{"event": "gatt_service", "uuid": "1801", "characteristics": []}
+{"event": "gatt_write", "error": 3}'
+services "gatt: the peer browses us, 23 bytes at a time" "--kind le" "serve le" '' "$gatt_of_us"
+services "gatt: the peer browses us with a large MTU" "--kind le --browse-mtu 517" "serve le" '' \
+	'{"event": "gatt_mtu", "mtu": 517}
+'"$gatt_of_us"
 
 [ $fails -eq 0 ] || exit 1
