@@ -37,7 +37,20 @@ static struct {
 	bool stall; // the controller keeps its buffers
 	bool broken; // something we sent was not well formed
 	unsigned acl_len, le_len;
+	uint16_t fail_op;   // this command is answered with fail_status
+	uint8_t fail_status;
+	uint16_t break_op;  // the transport breaks when this command is sent
+	bool mute;          // commands are not answered
 } R;
+
+// What the layers above L2CAP's owner add; any may be NULL.
+static struct {
+	void (*cmd_done)(uint32_t cookie, uint16_t op, int status, const uint8_t *ret, size_t len);
+	void (*event)(uint8_t code, const uint8_t *p, size_t len);
+	void (*state)(enum bh_hci_state);
+	void (*down)(uint16_t handle);
+	void (*encrypted)(const struct bh_link *, int status);
+} HOOK;
 
 static void rig_feed(const void *pkt, size_t len)
 {
@@ -58,6 +71,8 @@ static int rig_send(void *ctx, const uint8_t *h4, size_t len)
 {
 	(void)ctx;
 	if (h4[0] == BH_H4_COMMAND) {
+		if (R.break_op && (h4[1] | h4[2] << 8) == R.break_op)
+			return -1;
 		if (R.n_cmd - R.answered < 64 && len <= 64)
 			memcpy(R.cmd[R.n_cmd++ % 64], h4, len);
 		return 0;
@@ -106,7 +121,9 @@ static bool rig_status_command(uint16_t op)
 {
 	return op == BH_OP_CREATE_CONNECTION || op == BH_OP_DISCONNECT || op == BH_OP_ACCEPT_CONNECTION_REQUEST ||
 	       op == BH_OP_REJECT_CONNECTION_REQUEST || op == BH_OP_LE_CREATE_CONNECTION ||
-	       op == BH_OP_LE_ENABLE_ENCRYPTION || op == BH_OP_LE_CONNECTION_UPDATE;
+	       op == BH_OP_LE_ENABLE_ENCRYPTION || op == BH_OP_LE_CONNECTION_UPDATE ||
+	       op == BH_OP_AUTHENTICATION_REQUESTED || op == BH_OP_SET_CONNECTION_ENCRYPTION ||
+	       op == BH_OP_READ_REMOTE_EXTENDED_FEATURES;
 }
 
 static void rig_supported(uint8_t *mask, unsigned octet, unsigned bit) { mask[octet] |= (uint8_t)(1u << bit); }
@@ -121,11 +138,11 @@ static void rig_answer(const uint8_t *c)
 	if (op == BH_OP_DISCONNECT)
 		R.disconnects++;
 	if (rig_status_command(op)) {
-		uint8_t p[4] = { 0, 8, (uint8_t)op, (uint8_t)(op >> 8) };
+		uint8_t p[4] = { op == R.fail_op ? R.fail_status : 0, 8, (uint8_t)op, (uint8_t)(op >> 8) };
 		rig_event(BH_EV_COMMAND_STATUS, p, 4);
 		return;
 	}
-	uint8_t p[4 + 64] = { 8, (uint8_t)op, (uint8_t)(op >> 8), 0 };
+	uint8_t p[4 + 64] = { 8, (uint8_t)op, (uint8_t)(op >> 8), op == R.fail_op ? R.fail_status : 0 };
 	uint8_t *r = p + 4;
 	size_t n = 0;
 	switch (op) {
@@ -196,7 +213,7 @@ static void rig_run(void)
 {
 	for (int guard = 0; guard < 4000; guard++) {
 		bool did = false;
-		while (R.answered < R.n_cmd) {
+		while (!R.mute && R.answered < R.n_cmd) {
 			rig_answer(R.cmd[R.answered++ % 64]);
 			did = true;
 		}
@@ -215,7 +232,7 @@ static void rig_run(void)
 	R.broken = true; // it never came to rest
 }
 
-static void rig_tick(uint64_t after)
+[[maybe_unused]] static void rig_tick(uint64_t after)
 {
 	g_now += after;
 	bh_hci_tick(&H, g_now);
@@ -229,16 +246,22 @@ static void rig_cmd_done(void *ctx, uint32_t cookie, uint16_t op, int status, co
 {
 	(void)ctx;
 	bh_links_cmd_done(&L, cookie, op, status, ret, len, g_now);
+	if (HOOK.cmd_done)
+		HOOK.cmd_done(cookie, op, status, ret, len);
 }
 static void rig_hci_event(void *ctx, uint8_t code, const uint8_t *p, size_t len)
 {
 	(void)ctx;
 	bh_links_event(&L, code, p, len, g_now);
+	if (HOOK.event)
+		HOOK.event(code, p, len);
 }
 static void rig_state(void *ctx, enum bh_hci_state s)
 {
 	(void)ctx;
 	bh_links_hci_state(&L, s, g_now);
+	if (HOOK.state)
+		HOOK.state(s);
 }
 static void rig_acl(void *ctx, uint16_t handle, uint16_t flags, const uint8_t *d, size_t n)
 {
@@ -256,6 +279,8 @@ static void rig_down(void *ctx, const struct bh_link *l, uint8_t reason)
 {
 	(void)ctx, (void)reason;
 	bh_l2cap_link_down(&C, l->handle, g_now);
+	if (HOOK.down)
+		HOOK.down(l->handle);
 }
 static bool rig_accept(void *ctx, const uint8_t addr[6], uint32_t cod)
 {
@@ -267,7 +292,14 @@ static void rig_link_acl(void *ctx, const struct bh_link *l, bool first, const u
 	(void)ctx;
 	bh_l2cap_acl(&C, l->handle, first, d, n, g_now);
 }
-static const struct bh_link_io rig_lio = { .up = rig_up, .down = rig_down, .accept = rig_accept, .acl = rig_link_acl };
+static void rig_encrypted(void *ctx, const struct bh_link *l, int status)
+{
+	(void)ctx;
+	if (HOOK.encrypted)
+		HOOK.encrypted(l, status);
+}
+static const struct bh_link_io rig_lio = { .up = rig_up, .down = rig_down, .accept = rig_accept, .acl = rig_link_acl,
+					   .encrypted = rig_encrypted };
 
 static void rig_boot(void)
 {
@@ -293,7 +325,7 @@ static void rig_classic(uint16_t h)
 	rig_event(BH_EV_CONNECTION_COMPLETE, c, sizeof c);
 	rig_run();
 }
-static void rig_le(uint16_t h, bool central)
+[[maybe_unused]] static void rig_le(uint16_t h, bool central)
 {
 	uint8_t addr[6] = { (uint8_t)h, 9, 9, 9, 9, 0xC0 };
 	if (central) {
@@ -315,7 +347,7 @@ static void rig_unlink(uint16_t h)
 	rig_event(BH_EV_DISCONNECTION_COMPLETE, p, sizeof p);
 	rig_run();
 }
-static void rig_encrypt(uint16_t h)
+[[maybe_unused]] static void rig_encrypt(uint16_t h)
 {
 	uint8_t p[4] = { 0, (uint8_t)h, (uint8_t)(h >> 8), 1 }; // 7.7.8
 	rig_event(BH_EV_ENCRYPTION_CHANGE, p, sizeof p);
@@ -335,7 +367,7 @@ static void rig_acl_in(uint16_t h, bool first, const uint8_t *d, size_t n)
 	rig_feed(p, 5 + n);
 }
 // A whole frame, in pieces of `frag` bytes (0: one piece).
-static void rig_frame(uint16_t h, uint16_t cid, const uint8_t *d, size_t n, size_t frag)
+[[maybe_unused]] static void rig_frame(uint16_t h, uint16_t cid, const uint8_t *d, size_t n, size_t frag)
 {
 	uint8_t f[4 + BH_L2CAP_MTU + 32] = { (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)cid, (uint8_t)(cid >> 8) };
 	if (n > sizeof f - 4)

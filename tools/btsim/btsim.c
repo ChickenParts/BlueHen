@@ -318,13 +318,17 @@ static bool host_commands(struct btsim *s, uint16_t op, const uint8_t *a)
 		memcpy(s->eir, a + 1, BTSIM_EIR_LEN);
 		break;
 	case BH_OP_WRITE_SIMPLE_PAIRING_MODE: // 7.3.59
-		if (BH_BOUND(BH_B_SIM_SSP_VALUE, a[0] > 1))
+		if (s->cfg.no_ssp)
+			status = ST_UNKNOWN_CMD;
+		else if (BH_BOUND(BH_B_SIM_SSP_VALUE, a[0] > 1))
 			status = ST_INVALID;
 		else
 			s->ssp_mode = a[0];
 		break;
 	case BH_OP_WRITE_SC_HOST_SUPPORT: // 7.3.92
-		if (BH_BOUND(BH_B_SIM_SC_VALUE, a[0] > 1))
+		if (s->cfg.no_sc)
+			status = ST_UNKNOWN_CMD;
+		else if (BH_BOUND(BH_B_SIM_SC_VALUE, a[0] > 1))
 			status = ST_INVALID;
 		else
 			s->sc_host = a[0];

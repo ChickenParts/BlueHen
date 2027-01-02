@@ -53,6 +53,8 @@ struct btsim_cfg {
 	uint8_t key_size; // classic encryption key size, 0 = 16
 	uint8_t key_type; // not 0: the Key_Type of every new link key
 	bool legacy_pin;  // pairs with a PIN even when both ends have Simple Pairing on
+	bool no_ssp;      // lists Simple Pairing and refuses it, like an older controller
+	bool no_sc;       // the same for Secure Connections
 };
 
 struct btsim_stats {

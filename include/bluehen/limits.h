@@ -121,6 +121,18 @@
 #define BH_L2CAP_SETUP_NS UINT64_C(120000000000) // configuration ends by then, 7.1.4
 #endif
 
+// Pairing: a person or a device that has not answered by then is given up (no longer than
+// the controller waits, Core 6.0 Vol 2 Part C 2.4.1).
+#ifndef BH_PAIR_TIMEOUT_NS
+#define BH_PAIR_TIMEOUT_NS UINT64_C(30000000000)
+#endif
+#ifndef BH_PAIR_ENCRYPT_NS
+#define BH_PAIR_ENCRYPT_NS UINT64_C(1000000000) // we did not start it and they do not encrypt: we do
+#endif
+#ifndef BH_PAIR_DRAIN_NS
+#define BH_PAIR_DRAIN_NS UINT64_C(5000000000) // after our refusal the controller ends it by then
+#endif
+
 // Mutation testing: a build may switch a single bounds check off (tests/mutant.h).
 #ifndef BH_BOUND_OFF
 #define BH_BOUND_OFF(id) 0

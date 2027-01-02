@@ -16,9 +16,15 @@ Python nor Bumble.
   controllers and over two `btsim` controllers, and `--refuse`, `--forget` and
   `--silent-after` are shown to do what they say.
 - `l2cap_host.c` is our stack up to L2CAP, without the daemon.
+- `ssp_host.c` is our stack up to classic pairing. It also plays the person: it compares
+  the number both sides show and types the peer's passkey by reading `peer.py`'s output,
+  and has the peer type ours by writing its input. It never prints a key, PIN or passkey.
 - `run.sh` runs the above, has `bluehend` find a Bumble peer of each kind, and has
   `l2cap_host` open and answer a channel on PSM 1 and take an LE peripheral's request for
-  other connection parameters.
+  other connection parameters. It then pairs `ssp_host` with Bumble in both directions
+(numeric comparison, passkey either way, just works, refusal, PIN), authenticates again
+with the bond, and checks that both ends hold the same link key, printing only whether they
+do.
 
 **Keys that `peer.py` prints are test keys.** They come from pairings with virtual
 controllers. Do not use `peer.py` with a real device you care about: it writes the keys

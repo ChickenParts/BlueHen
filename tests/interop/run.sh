@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host
+# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host
 # BUMBLE is a Python environment with Bumble installed. `ninja interop` runs this.
 set -u
-bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5
+bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6
 here=$(cd "$(dirname "$0")" && pwd)
 python=$bumble/bin/python
 export PYTHONDONTWRITEBYTECODE=1
@@ -23,7 +23,7 @@ stop() {
 	daemon_pid= peer_pid=
 	# the logs too: the next peer truncates its own only once it runs, and an old "ready" in
 	# it would be taken for its word
-	rm -f "${dir:?}"/*.sock "${dir:?}"/*.peer "${dir:?}"/*.log
+	rm -f "${dir:?}"/*.sock "${dir:?}"/*.peer "${dir:?}"/*.log "${dir:?}"/*.in "${dir:?}"/*.key
 }
 cleanup() {
 	stop
@@ -142,5 +142,89 @@ l2cap_called "l2cap: the peer opens a channel to us (btsim air)"
 # address under its random one, and drops it.
 l2cap "l2cap: ATT channel and parameter update over LE (btsim air)" \
 	"--btsim $btsim --kind le --l2cap-params" 'le C4:F2:17:1A:1D:BB' '"l2cap_params", "ok": true'
+
+# ---- classic pairing ----
+# The peer's input is a fifo that we hold open, so that it does not end.
+peer_start() {
+	mkfifo "$dir/peer.in"
+	exec 3<>"$dir/peer.in"
+	# shellcheck disable=SC2086
+	"$python" "$here/peer.py" --listen "$dir/hci.sock" --btsim "$btsim" --kind classic "$@" \
+		<"$dir/peer.in" >"$dir/peer.log" 2>&1 &
+	peer_pid=$!
+	wait_for '"ready"' cat "$dir/peer.log"
+}
+peer_end() {
+	exec 3>&-
+	stop
+}
+# Logs for a failure, without the keys and numbers the peer prints.
+show_logs() {
+	sed -e 's/"\(link_key\|value\)": "\{0,1\}[0-9a-f]*"\{0,1\}/"\1": "(hidden)"/g' "$dir/peer.log" "$dir/daemon.log"
+}
+
+# pairing NAME pair|serve "PEER-OPTIONS" "HOST-OPTIONS" same|none WANT...
+# Every WANT must be a whole line of our output. With "same" the peer must hold the key we
+# hold; with "none" we must have none.
+pairing() {
+	name=$1 role=$2 popts=$3 hopts=$4 key=$5
+	shift 5
+	ok=1
+	if [ "$role" = pair ]; then
+		# shellcheck disable=SC2086
+		if peer_start $popts; then
+			# shellcheck disable=SC2086
+			"$ssp" "h4:$dir/hci.sock" pair 02:00:00:00:00:02 $hopts --peer-log "$dir/peer.log" \
+				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
+		fi
+	else
+		# the peer calls once we listen
+		# shellcheck disable=SC2086
+		if peer_start $popts --initiate 02:00:00:00:00:01 --pair; then
+			# shellcheck disable=SC2086
+			"$ssp" "h4:$dir/hci.sock" serve $hopts --peer-log "$dir/peer.log" \
+				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
+		fi
+	fi
+	for want; do
+		grep -qx -- "$want" "$dir/daemon.log" || ok=1
+	done
+	keys=none
+	if [ -s "$dir/our.key" ]; then
+		keys=different
+		wait_for '"event": "key"' cat "$dir/peer.log" && grep -qF -f "$dir/our.key" "$dir/peer.log" && keys=same
+		name="$name: keys $([ $keys = same ] && echo equal || echo different)"
+	fi
+	[ "$keys" = "$key" ] || ok=1
+	result $ok "$name"
+	[ $ok = 0 ] || show_logs
+	peer_end
+}
+
+# Bumble can be DisplayYesNo (numbers are compared), keyboard only (it types our passkey,
+# or we type its) and no input, no output (just works); it pairs with a PIN when it has no
+# Simple Pairing; with --refuse its user says no. Both directions each.
+ok_auth='pair ok encrypted=1 authenticated=1 sc=1 type=8'
+ok_just='pair ok encrypted=1 authenticated=0 sc=1 type=7'
+again_auth='secure ok encrypted=1 authenticated=1 sc=1 type=8'
+again_just='secure ok encrypted=1 authenticated=0 sc=1 type=7'
+pairing "ssp: we pair, both compare" pair "--io yesno" "" same 'ask compare' 'numbers equal' "$ok_auth" "$again_auth"
+pairing "ssp: we are paired, both compare" serve "--io yesno" "" same 'ask compare' 'numbers equal' "$ok_auth"
+pairing "ssp: we pair without Secure Connections" pair "--io yesno --sc 0" "" same \
+	'pair ok encrypted=1 authenticated=1 sc=0 type=5' 'secure ok encrypted=1 authenticated=1 sc=0 type=5'
+pairing "ssp: we pair, the peer types our passkey" pair "--io keyboard" "" same 'ask show-passkey' "$ok_auth" "$again_auth"
+pairing "ssp: we are paired, the peer types our passkey" serve "--io keyboard" "" same 'ask show-passkey' "$ok_auth"
+pairing "ssp: we pair, we type the peer's passkey" pair "--io yesno" "--io keyboard" same 'ask type-passkey' "$ok_auth"
+pairing "ssp: we are paired, we type the peer's passkey" serve "--io yesno" "--io keyboard" same \
+	'ask type-passkey' "$ok_auth"
+pairing "ssp: we pair, just works" pair "--io none" "" same "$ok_just" "$again_just"
+pairing "ssp: we are paired, just works" serve "--io none" "" same 'ask allow' "$ok_just"
+pairing "ssp: we pair, the peer refuses" pair "--io yesno --refuse" "" none 'pair refused-there encrypted=0'
+pairing "ssp: we are paired, the peer refuses" serve "--io yesno --refuse" "" none 'pair refused-there encrypted=0'
+ok_pin='pair ok encrypted=1 authenticated=0 sc=0 type=0'
+pairing "pin: we pair" pair "--pin 4071" "--pin 4071" same 'ask type-pin' "$ok_pin" \
+	'secure ok encrypted=1 authenticated=0 sc=0 type=0'
+pairing "pin: we are paired" serve "--pin 4071" "--pin 4071" same 'ask type-pin' "$ok_pin"
+pairing "pin: the PINs differ" pair "--pin 4071" "--pin 1111" none 'pair refused-there encrypted=0'
 
 [ $fails -eq 0 ] || exit 1
