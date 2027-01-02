@@ -191,6 +191,18 @@ static void h_event(void *ctx, uint8_t code, const uint8_t *p, size_t len)
 {
 	struct stack *s = ctx;
 	bh_links_event(&s->links, code, p, len, now);
+	// Every event first comes with a wrong length: that changes nothing, sends nothing and
+	// asks nobody.
+	static struct bh_ssp was;
+	static struct bh_hci queue;
+	memcpy(&was, &s->ssp, sizeof was);
+	memcpy(&queue, &s->hci, sizeof queue);
+	int asks = s->n_ask, dones = s->n_done;
+	if (len) {
+		bh_ssp_event(&s->ssp, code, p, len - 1, now);
+		bh_ssp_event(&s->ssp, code, p, len + 1, now);
+	}
+	CHECK(!memcmp(&was, &s->ssp, sizeof was) && !memcmp(&queue, &s->hci, sizeof queue) && s->n_ask == asks && s->n_done == dones);
 	bh_ssp_event(&s->ssp, code, p, len, now);
 }
 static void h_state(void *ctx, enum bh_hci_state st)
