@@ -389,6 +389,9 @@ static void failed_once(struct dev *d)
 {
 	d->fails++;
 	d->not_before = bh_now_ns() + back_off(d->fails);
+	// A lost classic device is not called for ever.
+	if (BH_BOUND(BH_B_DEV_TRIES, d->lost && d->fails >= BH_RECONNECT_TRIES))
+		d->lost = false;
 }
 
 static void tell_failed(struct bh_dm *m, struct dev *d, enum bh_pair_result result)
@@ -432,6 +435,9 @@ static void secure_failed(struct bh_dm *m, struct dev *d, enum bh_link_kind k, e
 	l->securing = false;
 	l->deadline = 0;
 	failed_once(d);
+	// It was reached: calling it again would fail the same way.
+	if (BH_BOUND(BH_B_DEV_LOST_KEY, result == BH_PAIR_NO_KEY_THERE))
+		d->lost = false;
 	if (result == BH_PAIR_NO_KEY_THERE && d->rec.bond.has_irk) {
 		d->irk_skip = true;
 		m->irks++;
@@ -903,8 +909,6 @@ static void link_failed(void *ctx, enum bh_link_kind kind, const uint8_t addr[6]
 		return;
 	d = a->dev;
 	failed_once(d);
-	if (BH_BOUND(BH_B_DEV_TRIES, d->lost && d->fails >= BH_RECONNECT_TRIES))
-		d->lost = false;
 	int err = status == BH_ST_PAGE_TIMEOUT || status == BH_R_TIMEOUT ? -EHOSTDOWN : -ECONNREFUSED;
 	for (unsigned i = 0; i < BH_DEV_OPS; i++) {
 		struct op *o = &m->op[i];

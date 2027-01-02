@@ -207,6 +207,12 @@ Classic pairing runs in the controller. Low Energy pairing needs P-256, AES and 
 
 Devices from before Bluetooth 2.1, including some old keyboards, can only pair with a PIN. It protects poorly against someone listening during pairing, so a device that can do better is never allowed to fall back to it.
 
+### Reconnecting
+
+A Low Energy device that is bonded, trusted and not blocked is connected when it is heard advertising as connectable, once per time it is heard. Classic devices call us. A trusted classic device is also called, after 1, 2, 4 and up to 60 seconds, at most 10 times, when it was lost: the link timed out (reason 0x08), the link layer stopped answering (0x22) or the controller was reset. It is not lost when it ended the link itself (0x13 to 0x15), when we ended it, when authentication or encryption failed, or after the power was switched off. The counts start anew after a secured link has lasted 30 seconds.
+
+After the user disconnects a device nothing reconnects it, and it is refused if it calls, until the user connects or pairs it again or the daemon is started again.
+
 ### Key store
 
 One file per bonded device, `DIR/<controller address>/<device address>-public` or `-random`, with `DIR` normally `/var/lib/bluehen`. A file holds both the classic and the Low Energy keys of its device. A controller without a public address has its one random address kept beside them in `own-address`.

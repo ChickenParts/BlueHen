@@ -1161,6 +1161,33 @@ static void t_returns(bool le, bool trusted)
 	}
 }
 
+// A classic device that was lost is called; it turns out not to have our key any more, or
+// it never answers: either way the calling ends.
+static void t_calls_end(bool forgets)
+{
+	bonded_world();
+	struct res r = { 0 };
+	CHECK(connect_start(A, C1->addr, &r) == 0);
+	UNTIL(r.n, 40 * SEC);
+	CHECK(ok(&r));
+	run(BH_LINK_STABLE_NS);
+	btsim_air_cut(&air, &A->sim, &C1->sim);
+	UNTIL(!connected(A, C1->addr), 30 * SEC);
+	CHECK(!connected(A, C1->addr));
+	if (forgets) {
+		forget_bonds(C1);
+		btsim_air_restore(&air, &A->sim, &C1->sim);
+	}
+	int calls = A->connects;
+	run(20 * 60 * SEC);
+	CHECK(A->connects - calls >= 1 && A->connects - calls <= (forgets ? 1 : (int)BH_RECONNECT_TRIES));
+	calls = A->connects;
+	run(5 * 60 * SEC);
+	CHECK(A->connects == calls && saved(A, C1->addr, false));
+	if (forgets)
+		CHECK(A->failed_told == BH_PAIR_NO_KEY_THERE);
+}
+
 // A classic device that says goodbye is not called back.
 static void t_goodbye(void)
 {
@@ -2749,6 +2776,8 @@ int main(int argc, char **argv)
 	T(t_saved_first());
 	T(t_goodbye());
 	T(t_forgot_calls());
+	T(t_calls_end(true));
+	T(t_calls_end(false));
 	T(t_block_unbonded());
 	T(t_remove_while_saving());
 	T(t_visible());
