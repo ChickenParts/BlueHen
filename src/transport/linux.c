@@ -3,6 +3,7 @@
 // the numbers are the system call interface, declared here to need no library headers.
 #include "bluehen/transport.h"
 #include "core/bound.h"
+#include "core/secret.h"
 #include "rt/clock.h"
 #include "rt/loop.h"
 #include "transport/h4frame.h"
@@ -64,8 +65,11 @@ static void ready(void *arg, unsigned events)
 		die(t);
 		return;
 	}
+	bh_transport_hold(t); // closing inside the callback must not take the buffer away
 	if (t->cb.rx)
 		t->cb.rx(t->cb.ctx, p->in, (size_t)n);
+	bh_wipe(p->in, (size_t)n); // it may have held a key
+	bh_transport_release(t);
 }
 
 static int linux_send(struct bh_transport *t, const uint8_t *data, size_t len)
@@ -168,6 +172,7 @@ static void linux_close(struct bh_transport *t)
 	if (p->timer)
 		bh_loop_cancel(p->loop, p->timer);
 	close(p->fd);
+	bh_wipe(p->in, sizeof p->in);
 	free(p);
 }
 

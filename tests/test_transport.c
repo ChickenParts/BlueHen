@@ -12,6 +12,7 @@
 #include "transport/linux.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -26,6 +27,8 @@ static int n_rx, n_up, n_gone, n_lost, n_blocked;
 static uint8_t rx[8][4200];
 static size_t rx_n[8];
 static bool close_in_rx;
+static const uint8_t *rx_at; // where the last packet lay, inside the transport
+static size_t rx_len;
 
 static void on_rx(void *ctx, const uint8_t *p, size_t n)
 {
@@ -35,6 +38,8 @@ static void on_rx(void *ctx, const uint8_t *p, size_t n)
 		rx_n[n_rx] = n;
 	}
 	n_rx++;
+	rx_at = p;
+	rx_len = n;
 	if (close_in_rx) {
 		bh_transport_close(T);
 		T = NULL;
@@ -234,6 +239,74 @@ static void t_queue(void)
 	drop(fd);
 }
 
+// ---- what held a key is not left behind ----
+static const char SECRET[16] = "not-a-real-key!";
+static int dirty_frees;
+#ifdef __linux__
+// Every free the transport makes passes here (--wrap=free).
+void __real_free(void *);
+void __wrap_free(void *p);
+void __wrap_free(void *p)
+{
+	if (p && memmem(p, malloc_usable_size(p), SECRET, sizeof SECRET))
+		dirty_frees++;
+	__real_free(p);
+}
+#endif
+
+static bool zero(const uint8_t *p, size_t n)
+{
+	while (n--)
+		if (p[n])
+			return false;
+	return true;
+}
+
+static void t_wipe(void)
+{
+	int fd = connected();
+	// a received packet is gone from the buffer once it has been handed over
+	uint8_t ev[3 + sizeof SECRET] = { 4, 0x18, sizeof SECRET };
+	memcpy(ev + 3, SECRET, sizeof SECRET);
+	put(fd, ev, sizeof ev);
+	UNTIL(n_rx);
+	spin(1);
+	CHECK(n_rx == 1 && rx_len == sizeof ev && zero(rx_at, rx_len));
+	// also one that had to wait for the rest of the one before it
+	uint8_t two[2 * sizeof ev];
+	memcpy(two, ev, sizeof ev);
+	memcpy(two + sizeof ev, ev, sizeof ev);
+	n_rx = 0;
+	put(fd, two, sizeof ev + 5);
+	UNTIL(n_rx);
+	const uint8_t *first = rx_at;
+	put(fd, two + sizeof ev + 5, sizeof ev - 5);
+	UNTIL(n_rx == 2);
+	spin(1);
+	CHECK(n_rx == 2 && zero(first, sizeof two));
+	// a queued packet is wiped before its memory is given back, sent or not
+	static uint8_t pkt[4000] = { 2, 1, 0, (uint8_t)3995, 3995 >> 8 };
+	memcpy(pkt + 100, SECRET, sizeof SECRET);
+	int sent = 0;
+	while (sent < 10000 && bh_transport_send(T, pkt, sizeof pkt) == 0)
+		sent++;
+	CHECK(sent >= (int)BH_TX_QUEUE);
+	dirty_frees = 0;
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	static uint8_t in[4000];
+	size_t got = 0;
+	uint64_t end = bh_now_ns() + 10000 * BH_MS;
+	while (got < (size_t)(sent / 2) * sizeof pkt && bh_now_ns() < end) {
+		ssize_t n = read(fd, in, sizeof in);
+		if (n > 0)
+			got += (size_t)n;
+		else
+			spin(1);
+	}
+	drop(fd); // closes with some still queued
+	CHECK(dirty_frees == 0);
+}
+
 // ---- a port's own transport ----
 static struct bh_transport *fake;
 static int fake_closed;
@@ -367,6 +440,7 @@ int main(void)
 	t_stream();
 	t_bad_input();
 	t_queue();
+	t_wipe();
 	t_registry();
 	t_listen();
 	close(srv);

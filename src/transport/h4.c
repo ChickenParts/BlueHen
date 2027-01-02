@@ -2,6 +2,7 @@
 #include "bluehen/limits.h"
 #include "bluehen/transport.h"
 #include "core/bound.h"
+#include "core/secret.h"
 #include "rt/clock.h"
 #include "rt/loop.h"
 #include "transport/h4frame.h"
@@ -33,6 +34,13 @@ static void watch(struct bh_transport *t)
 {
 	struct h4 *h = t->impl;
 	bh_loop_fd(h->loop, h->fd, h->tx_n ? BH_IN | BH_OUT : BH_IN, ready, t);
+}
+
+// A packet may hold a key: nothing of it stays in memory given back.
+static void packet_free(struct packet *p)
+{
+	bh_wipe(p->b, p->len);
+	free(p);
 }
 
 // Reports that the channel is gone, once.
@@ -80,7 +88,7 @@ static void flush(struct bh_transport *t)
 		p->off += (size_t)w;
 		if (p->off < p->len)
 			break;
-		free(p);
+		packet_free(p);
 		h->tx_head = (h->tx_head + 1) % BH_TX_QUEUE;
 		h->tx_n--;
 	}
@@ -146,6 +154,7 @@ static void receive(struct bh_transport *t)
 	if (!t->closed) {
 		h->in_n -= at;
 		memmove(h->in, h->in + at, h->in_n);
+		bh_wipe(h->in + h->in_n, at); // what was handed over
 	}
 	bh_transport_release(t);
 }
@@ -215,10 +224,11 @@ static void h4_close(struct bh_transport *t)
 		bh_loop_cancel(h->loop, h->timer);
 	close(h->fd);
 	while (h->tx_n) {
-		free(h->tx[h->tx_head]);
+		packet_free(h->tx[h->tx_head]);
 		h->tx_head = (h->tx_head + 1) % BH_TX_QUEUE;
 		h->tx_n--;
 	}
+	bh_wipe(h->in, sizeof h->in);
 	free(h);
 }
 

@@ -181,6 +181,10 @@ bh_test(test_crypto SOURCES tests/test_crypto.c LIBS bh_crypto)
 bh_mutant_test(test_crypto SOURCES tests/test_crypto.c src/rt/crypto_openssl.c LIBS OpenSSL::Crypto)
 bh_test(test_transport SOURCES tests/test_transport.c LIBS bh_transport)
 bh_mutant_test(test_transport SOURCES tests/test_transport.c ${transport_sources} LIBS bh_rt)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux") # the test watches what the transport frees
+	target_link_options(test_transport PRIVATE -Wl,--wrap=free)
+	target_link_options(test_transport_mut PRIVATE -Wl,--wrap=free)
+endif()
 bh_test(test_service SOURCES tests/test_service.c daemon/service.c LIBS bh_core bh_transport bh_rt)
 target_include_directories(test_service PRIVATE daemon)
 add_test(NAME test_daemon COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_daemon.sh
