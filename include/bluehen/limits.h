@@ -144,6 +144,37 @@
 #define BH_SMP_TIMEOUT_NS UINT64_C(30000000000) // 3.4; the specification's value
 #endif
 
+// SDP (sdp.h). A browse: how long it may take in all, in how many parts one answer may
+// come and how large it may be, and how deep data elements may nest.
+#ifndef BH_SDP_TIMEOUT_NS
+#define BH_SDP_TIMEOUT_NS UINT64_C(30000000000)
+#endif
+#ifndef BH_SDP_PARTS
+#define BH_SDP_PARTS 64u
+#endif
+#ifndef BH_SDP_BYTES_MAX
+#define BH_SDP_BYTES_MAX 4096u
+#endif
+#ifndef BH_SDP_DEPTH
+#define BH_SDP_DEPTH 8u
+#endif
+#ifndef BH_SDP_CHANNELS
+#define BH_SDP_CHANNELS 16u // channels to our SDP server at once, all links together
+#endif
+
+// ATT and GATT (att.h). The largest ATT PDU we take; a request unanswered for this long
+// ends the bearer (Core 6.0 Vol 3 Part F 3.3.3), and so does a browse that takes longer
+// than this in all.
+#ifndef BH_ATT_MTU
+#define BH_ATT_MTU 517u // a 512 byte value and its header
+#endif
+#ifndef BH_ATT_TIMEOUT_NS
+#define BH_ATT_TIMEOUT_NS UINT64_C(30000000000) // the specification's value
+#endif
+#ifndef BH_GATT_BROWSE_NS
+#define BH_GATT_BROWSE_NS UINT64_C(60000000000)
+#endif
+
 // The key store: bonded devices kept for one controller (no more than BH_DEVICES_MAX, and
 // below it so that discovery has room), changes that may wait for the disk, and the
 // largest device file.

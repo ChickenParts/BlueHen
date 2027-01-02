@@ -41,6 +41,7 @@ static struct {
 	uint8_t fail_status;
 	uint16_t break_op;  // the transport breaks when this command is sent
 	bool mute;          // commands are not answered
+	bool break_acl;     // the transport breaks when data is sent
 } R;
 
 // What the layers above L2CAP's owner add; any may be NULL.
@@ -78,6 +79,8 @@ static int rig_send(void *ctx, const uint8_t *h4, size_t len)
 			memcpy(R.cmd[R.n_cmd++ % 64], h4, len);
 		return 0;
 	}
+	if (h4[0] == BH_H4_ACL && R.break_acl)
+		return -1;
 	if (h4[0] != BH_H4_ACL || len < 5) {
 		R.broken = true;
 		return 0;

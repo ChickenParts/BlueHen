@@ -9,6 +9,8 @@ enum bh_error {
 	BH_E_NODEV = 19,
 	BH_E_INVAL = 22,
 	BH_E_PIPE = 32,
+	BH_E_PROTO = 71,
 	BH_E_NOBUFS = 105,
+	BH_E_TIMEDOUT = 110,
 	BH_E_RFKILL = 132,
 };
