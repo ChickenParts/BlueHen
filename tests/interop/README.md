@@ -35,6 +35,11 @@ do. Then it pairs `smp_host` with Bumble over LE: every ability against every ab
 keeps in one case and with small packets in another, and Bumble browses `svc_host`, over
 SDP and over GATT; both sides' results are compared line for line.
 
+`dev_host.c` is the daemon's service, device manager and key store and all, without its front
+ends. `run.sh` has it pair with a Bumble peer of each kind (LE also under a private address)
+and, started anew, reconnect from its key store with nothing asked; has a peer forget its
+key, which must be reported with the bond kept; and has the bonded classic peer call it.
+
 **Keys that `peer.py` prints are test keys.** They come from pairings with virtual
 controllers. Do not use `peer.py` with a real device you care about: it writes the keys
 to its output.

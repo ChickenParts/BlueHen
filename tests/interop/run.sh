@@ -1,8 +1,8 @@
 #!/bin/sh
-# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host
+# usage: run.sh BUMBLE btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host dev_host
 # BUMBLE is a Python environment with Bumble installed. `ninja interop` runs this.
 set -u
-bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6 smp=$7 svc=$8
+bumble=$1 btsim=$2 daemon=$3 ctl=$4 host=$5 ssp=$6 smp=$7 svc=$8 dev=$9
 here=$(cd "$(dirname "$0")" && pwd)
 python=$bumble/bin/python
 export PYTHONDONTWRITEBYTECODE=1
@@ -27,7 +27,8 @@ stop() {
 }
 cleanup() {
 	stop
-	rm -f "${dir:?}"/*.log
+	rm -f "${dir:?}"/*.log "${dir:?}"/state/*/* "${dir:?}"/state/*/.??*
+	rmdir "${dir:?}"/state/* "${dir:?}/state" 2>/dev/null
 	rmdir "$dir"
 }
 trap cleanup EXIT
@@ -443,5 +444,88 @@ services "gatt: the peer browses us, 23 bytes at a time" "--kind le" "serve le" 
 services "gatt: the peer browses us with a large MTU" "--kind le --browse-mtu 517" "serve le" '' \
 	'{"event": "gatt_mtu", "mtu": 517}
 '"$gatt_of_us"
+
+# ---- the daemon's service: pair, restart, reconnect, and a peer that forgets ----
+# dev_host is the service without its front ends. The peer stays; the daemon is started
+# anew for each step, so what it does second and third it knows from its key store.
+dev_run() { # output-file steps...
+	out=$1
+	shift
+	"$dev" "h4:$dir/hci.sock" "$dir/state" "$@" >"$dir/$out" 2>&1
+}
+# The key we keep for the peer is one the peer said it has; only whether it is is shown.
+kept_key_equal() { # key-name
+	key=$(sed -n "s/^$1=//p" "$dir"/state/*/*-p* "$dir"/state/*/*-random 2>/dev/null)
+	[ -n "$key" ] && grep -qF -- "$key" "$dir/peer.log"
+}
+state_clear() {
+	rm -f "${dir:?}"/state/*/* "${dir:?}"/state/*/.??*
+	rmdir "${dir:?}"/state/* "${dir:?}/state" 2>/dev/null
+}
+dev_done() { # ok name
+	result "$1" "$2"
+	[ "$1" = 0 ] || {
+		show_logs
+		cat "$dir"/dev.* 2>/dev/null
+	}
+	rm -f "${dir:?}"/dev.*
+	state_clear
+	peer_end
+}
+# daemon_service NAME KIND PEER-NAME PEER-ADDR KEY "PEER-OPTIONS"
+daemon_service() {
+	name=$1 kind=$2 peer_name=$3 addr=$4 key=$5 popts=$6
+	ok=1
+	# shellcheck disable=SC2086
+	if peer_start "$kind" $popts && dev_run dev.1 pair "$peer_name" &&
+		grep -q "^pair err=0 result=0 asked=[0-9]* address=$addr bonded=1 connected=1\$" "$dir/dev.1" &&
+		kept_key_equal "$key"; then
+		ok=0
+	fi
+	result $ok "$name: pair, and the bond is kept"
+	if [ $ok = 0 ]; then
+		pairings=$(grep -c '"event": "paired"' "$dir/peer.log")
+		dev_run dev.2 connect "$addr" &&
+			grep -q "^connect err=0 result=0 asked=0 address=$addr bonded=1 connected=1\$" "$dir/dev.2" || ok=1
+		[ "$(grep -c '"event": "key"' "$dir/peer.log")" = 1 ] || ok=1
+		result $ok "$name: the daemon starts again and reconnects, nothing asked"
+	fi
+	dev_done $ok "$name: done"
+}
+forgotten() { # NAME KIND PEER-NAME PEER-ADDR "PEER-OPTIONS"
+	name=$1 kind=$2 peer_name=$3 addr=$4 popts=$5
+	ok=1
+	# shellcheck disable=SC2086
+	if peer_start "$kind" $popts --forget && dev_run dev.1 pair "$peer_name" &&
+		grep -q "^pair err=0 " "$dir/dev.1"; then
+		# a lost key, reported as such (-EKEYREJECTED, no key there), the bond kept
+		dev_run dev.2 connect "$addr"
+		grep -q "^connect err=-129 result=5 asked=0 address=$addr bonded=1 connected=0\$" "$dir/dev.2" && ok=0
+	fi
+	dev_done $ok "$name: the peer forgets us, and we say so and keep the bond"
+}
+
+daemon_service "daemon, classic" classic bumble-classic 02:00:00:00:00:02 link_key "--io yesno"
+daemon_service "daemon, LE" le bumble-le C4:F2:17:1A:1D:BB ltk "--io yesno"
+daemon_service "daemon, LE with a private address" le bumble-le C4:F2:17:1A:1D:BB ltk "--io yesno --privacy"
+forgotten "daemon, classic" classic bumble-classic 02:00:00:00:00:02 "--io yesno"
+forgotten "daemon, LE" le bumble-le C4:F2:17:1A:1D:BB "--io yesno"
+
+# The peer calls a daemon that has started again.
+ok=1
+if peer_start classic --io yesno && dev_run dev.1 pair bumble-classic; then
+	"$dev" "h4:$dir/hci.sock" "$dir/state" wait 02:00:00:00:00:02 >"$dir/dev.2" 2>&1 &
+	daemon_pid=$!
+	# it calls until we are there
+	n=0
+	while [ $n -lt 50 ] && kill -0 "$daemon_pid" 2>/dev/null; do
+		echo 'call 02:00:00:00:00:01' >&3
+		sleep 0.5
+		n=$((n + 1))
+	done
+	wait "$daemon_pid" && grep -q '^wait err=0 result=0 asked=0 .* bonded=1 connected=1$' "$dir/dev.2" && ok=0
+	daemon_pid=
+fi
+dev_done $ok "daemon, classic: the bonded peer calls us after a restart"
 
 [ $fails -eq 0 ] || exit 1

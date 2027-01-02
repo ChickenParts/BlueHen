@@ -608,6 +608,22 @@ static void reload(struct bh_dm *m, struct dev *d)
 static void browse_start(struct bh_dm *m, struct dev *d, enum bh_link_kind k);
 
 
+static void tell_identified(struct bh_dm *m, const struct dev *d, const struct bh_record *r)
+{
+	struct bh_device was = { .random = d->rec.bond.random, .le = true };
+	memcpy(was.addr, d->rec.bond.addr, 6);
+	const struct bh_device *e = bh_disc_find(&m->sv->disc, was.addr, was.random);
+	if (e)
+		was = *e;
+	struct bh_device is = was;
+	memcpy(is.addr, r->bond.addr, 6);
+	is.random = r->bond.random;
+	is.bonded = true;
+	for (unsigned i = 0; i < m->sv->n_cb; i++)
+		if (m->sv->cb[i].identified)
+			m->sv->cb[i].identified(m->sv->cb[i].ctx, &was, &is);
+}
+
 static void pair_saved(struct bh_dm *m, struct dev *d, int err)
 {
 	struct pairing *p = &m->pairing;
@@ -626,6 +642,7 @@ static void pair_saved(struct bh_dm *m, struct dev *d, int err)
 	if (id != d) { // it is known by its identity from now on
 		id->link[k] = d->link[k];
 		d->link[k] = (struct dev_link){ 0 };
+		tell_identified(m, d, &p->pending);
 		bh_disc_remove(&m->sv->disc, d->rec.bond.addr, d->rec.bond.random);
 		p->dev = id;
 	}

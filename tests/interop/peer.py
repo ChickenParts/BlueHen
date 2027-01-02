@@ -11,7 +11,7 @@ implementation of the other end.
 
 Every event is one line of JSON on standard output. Standard input takes lines:
 `passkey N`, `pair`, `reconnect ADDR[/random]` (LE: connect and encrypt with the stored key),
-`disconnect`, `quit`. SIGTERM ends it.
+`disconnect`, `call ADDR` (classic: connect, authenticate and encrypt), `quit`. SIGTERM ends it.
 
 The keys it prints are test keys.
 """
@@ -355,7 +355,7 @@ class Peer:
 
     def __init__(self, source, sink, *, kind, io='none', sc=True, mitm=True, refuse=False,
                  forget=False, silent_after=None, pin=None, passkey=None, name=None, report=None,
-                 gap_service=True):
+                 gap_service=True, privacy=False):
         self.kind = kind
         self.report = report = report or emit
         if pin is not None:
@@ -368,6 +368,8 @@ class Peer:
             class_of_device=CLASS_OF_DEVICE,
             le_enabled=kind == 'le',
             classic_enabled=kind == 'classic',
+            le_privacy_enabled=privacy,
+            **({'irk': bytes(range(1, 17))} if privacy else {}),
             classic_sc_enabled=sc,
             classic_ssp_enabled=pin is None,
         )
@@ -471,6 +473,9 @@ async def command(peer, line, stop):
     elif words[0] == 'reconnect' and len(words) == 2:
         address, _, kind = words[1].partition('/')
         await peer.device.encrypt(await peer.connect(address, public=kind != 'random'))
+    elif words[0] == 'call' and len(words) == 2:
+        # classic: connect, and encrypt with the stored key
+        await peer.pair(await peer.connect(words[1]))
     elif words[0] == 'pair' and peer.connection:
         await peer.pair(peer.connection)
     elif words[0] == 'disconnect' and peer.connection:
@@ -522,7 +527,7 @@ async def run(args):
         peer = Peer(source, sink, kind=args.kind, io=args.io, sc=bool(args.sc),
                     mitm=bool(args.mitm), refuse=args.refuse, forget=args.forget,
                     silent_after=args.silent_after, pin=args.pin, passkey=args.passkey,
-                    gap_service=not args.offer)
+                    gap_service=not args.offer, privacy=args.privacy)
         if args.l2cap_serve:
             serve_echo(peer)
         if args.l2cap_params:
@@ -584,6 +589,8 @@ def main():
     parser.add_argument('--mitm', type=int, choices=(0, 1), default=1)
     parser.add_argument('--pin', help='pair with this PIN (needs btsim)')
     parser.add_argument('--passkey', type=int, help='what to type; otherwise read from input')
+    parser.add_argument('--privacy', action='store_true',
+                        help='LE: advertise under a resolvable private address')
     parser.add_argument('--refuse', action='store_true', help='say no to pairing')
     parser.add_argument('--forget', action='store_true', help='lose every key after pairing')
     parser.add_argument('--silent-after', metavar='STEP', choices=STEPS,

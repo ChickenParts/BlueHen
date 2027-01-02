@@ -26,6 +26,10 @@ struct bh_service_cb {
 	// Pairing or encrypting failed and nobody had asked for it: a device that called
 	// us, or one we reconnected by ourselves. NULL: nobody wants to know.
 	void (*failed)(void *ctx, const struct bh_device *, enum bh_pair_result);
+	// A device paired with under a private address has said who it is: from now on it is
+	// `is`, under its identity address. device() follows, with `was` removed. NULL: nobody
+	// wants to know.
+	void (*identified)(void *ctx, const struct bh_device *was, const struct bh_device *is);
 };
 
 struct bh_service_stats {

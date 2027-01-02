@@ -19,6 +19,7 @@
 #include "service_int.h"
 #include <dirent.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -87,7 +88,7 @@ void bh_loop_quit(struct bh_loop *l) { l->quit = true; }
 int bh_loop_post(struct bh_loop *l, bh_fn fn, void *arg) { return bh_loop_timer(l, now, fn, arg) > 0 ? 0 : -ENOMEM; }
 
 // ---- the key store's disk ----
-static bool disk_full, disk_keeps; // saving fails; deleting fails
+static atomic_bool disk_full, disk_keeps; // saving fails; deleting fails (the store may have a thread)
 static ssize_t t_write(int fd, const void *p, size_t n)
 {
 	if (disk_full) {
@@ -146,7 +147,8 @@ struct box {
 	struct bh_asker asker;
 	int answer; // 0 none, 1 yes, 2 no
 	enum bh_io_cap cap;
-	int n_ask, n_cancel, n_failed_told;
+	int n_ask, n_cancel, n_failed_told, n_identified;
+	uint8_t was[6], now_is[6];
 	enum bh_pair_result failed_told;
 	enum bh_ask asked;
 	uint32_t asked_value;
@@ -208,6 +210,15 @@ static void on_told_failed(void *ctx, const struct bh_device *d, enum bh_pair_re
 	CHECK(d != NULL);
 	b->n_failed_told++;
 	b->failed_told = r;
+}
+
+static void on_identified(void *ctx, const struct bh_device *was, const struct bh_device *is)
+{
+	struct box *b = ctx;
+	b->n_identified++;
+	memcpy(b->was, was->addr, 6);
+	memcpy(b->now_is, is->addr, 6);
+	CHECK(is->bonded);
 }
 
 // ---- the other devices ----
@@ -845,7 +856,8 @@ static void daemon_start(struct box *b)
 					       .store_sys = &disk, .crypto = box_crypto };
 	int rc = bh_service_setup(b->s, &cfg);
 	CHECK(bad_dir ? rc < 0 : rc == 0);
-	const struct bh_service_cb cb = { .ctx = b, .adapter = on_adapter, .failed = on_told_failed };
+	const struct bh_service_cb cb = { .ctx = b, .adapter = on_adapter, .failed = on_told_failed,
+					 .identified = on_identified };
 	CHECK(bh_service_listen(b->s, &cb) == 0);
 	bh_service_start(b->s);
 	UNTIL(b->present, 5 * SEC);
@@ -2188,6 +2200,8 @@ static void t_identity(uint8_t fill)
 	struct bh_record rec;
 	CHECK(on_disk(A, K->addr, true, &rec) && rec.bond.has_irk == (fill != 1));
 	CHECK(!saved(A, private, true));
+	// the front ends are told which device the other has become
+	CHECK(A->n_identified == 1 && !memcmp(A->was, private, 6) && !memcmp(A->now_is, K->addr, 6));
 	struct bh_device gone;
 	CHECK(!find(A, private, &gone) && dev(A, K->addr).bonded && connected(A, K->addr));
 	discover_end(A);

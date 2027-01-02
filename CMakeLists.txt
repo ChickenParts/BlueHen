@@ -273,6 +273,13 @@ target_compile_definitions(smp_host PRIVATE _GNU_SOURCE)
 target_link_libraries(smp_host PRIVATE bh_proto bh_core bh_transport bh_rt bh_crypto)
 add_dependencies(check smp_host)
 
+# And the daemon's whole service, without its front ends.
+add_executable(dev_host tests/interop/dev_host.c ${service_sources} daemon/port_none.c)
+target_include_directories(dev_host PRIVATE daemon)
+target_compile_definitions(dev_host PRIVATE _GNU_SOURCE)
+target_link_libraries(dev_host PRIVATE bh_proto bh_core bh_crypto bh_transport bh_rt)
+add_dependencies(check dev_host)
+
 # And up to SDP and GATT.
 add_executable(svc_host tests/interop/svc_host.c daemon/port_none.c)
 target_compile_definitions(svc_host PRIVATE _GNU_SOURCE)
@@ -287,7 +294,8 @@ if(BLUEHEN_BUMBLE)
 			$<TARGET_FILE:btsim> $<TARGET_FILE:bluehend> $<TARGET_FILE:bluehenctl>
 			$<TARGET_FILE:l2cap_host> $<TARGET_FILE:ssp_host>
 			$<TARGET_FILE:smp_host> $<TARGET_FILE:svc_host>
-		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host USES_TERMINAL VERBATIM)
+			$<TARGET_FILE:dev_host>
+		DEPENDS btsim bluehend bluehenctl l2cap_host ssp_host smp_host svc_host dev_host USES_TERMINAL VERBATIM)
 else()
 	add_custom_target(interop
 		COMMAND ${CMAKE_COMMAND} -E echo
