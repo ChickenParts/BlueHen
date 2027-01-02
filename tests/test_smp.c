@@ -1671,6 +1671,11 @@ static void t_keys_overtake(void)
 			check_reconnection();
 		}
 }
+static bool lose_keys(int to, uint8_t *f, size_t len)
+{
+	(void)len;
+	return to != A || (f[4] != IDENTITY_INFORMATION && f[4] != IDENTITY_ADDRESS);
+}
 // Only the keys that are due, and each once, may do that.
 static void t_overtaking_refused(void)
 {
@@ -1678,25 +1683,28 @@ static void t_overtaking_refused(void)
 		uint8_t code;
 		size_t len;
 		int to;
+		bool lost; // the keys that were due have not come
 	} bad[] = {
-		{ IDENTITY_INFORMATION, 17, A }, // one more than there are
-		{ ENCRYPTION_INFORMATION, 17, A }, // never with Secure Connections
-		{ SIGNING_INFORMATION, 17, A },
-		{ PAIRING_RANDOM, 17, A },
-		{ IDENTITY_INFORMATION, 17, B }, // the central's wait for the peripheral's
+		{ IDENTITY_INFORMATION, 17, A, false }, // one more than there are
+		{ ENCRYPTION_INFORMATION, 17, A, true }, // never with Secure Connections
+		{ IDENTITY_ADDRESS, 8, A, true }, // the wrong one first
+		{ SIGNING_INFORMATION, 17, A, true },
+		{ PAIRING_RANDOM, 17, A, true },
+		{ IDENTITY_INFORMATION, 17, B, false }, // the central's wait for the peripheral's
 	};
 	for (unsigned k = 0; k < sizeof bad / sizeof *bad; k++) {
 		fresh();
 		setup();
 		late.on = true;
 		late.to = bad[k].to;
+		tamper = bad[k].lost ? lose_keys : NULL;
 		pairable(B, BH_IO_NONE);
 		CHECK(pair(A, BH_IO_NONE) == 0);
 		settle();
 		CHECK(say(B, true, 0) == 0);
 		settle();
 		int to = bad[k].to;
-		CHECK(late.at && !S[to].n_done && received(A, IDENTITY_ADDRESS) == (to == A));
+		CHECK(late.at && !S[to].n_done && received(A, IDENTITY_ADDRESS) == (to == A && !bad[k].lost));
 		uint8_t p[17] = { bad[k].code, 1 };
 		inject(to, p, bad[k].len);
 		CHECK(done_with(to, BH_PAIR_FAILED));
@@ -1705,9 +1713,17 @@ static void t_overtaking_refused(void)
 	}
 }
 // Before the key is handed over nothing can be encrypted: a key then is anyone's.
-static bool key_too_soon(int to, uint8_t *f, size_t len)
+// The peripheral has no keys to give here, so it is the central's turn at once.
+static bool nothing_from_us(int to, uint8_t *f, size_t len)
 {
 	(void)len;
+	if (to == B && f[4] == PAIRING_REQUEST)
+		f[4 + 6] = 0; // not among what the check values cover (3.5.1, 2.2.8)
+	return true;
+}
+static bool key_too_soon(int to, uint8_t *f, size_t len)
+{
+	nothing_from_us(to, f, len);
 	if (to == A && f[4] == DHKEY_CHECK && !T.done) {
 		T.done = true;
 		static const uint8_t p[17] = { IDENTITY_INFORMATION, 1 };
@@ -1725,6 +1741,14 @@ static void t_key_too_soon(void)
 	tamper = key_too_soon;
 	attacked(BH_IO_NONE, BH_IO_NONE);
 	CHECK(T.done && failed(A) && !S[B].kept[0].has_ltk);
+	// the same key when the event is all that is missing
+	fresh();
+	setup();
+	late.on = true;
+	late.to = B;
+	tamper = nothing_from_us;
+	paired(BH_IO_NONE, BH_IO_NONE);
+	CHECK(same_keys(true) && !sent(B, IDENTITY_INFORMATION) && received(B, IDENTITY_ADDRESS));
 }
 
 // ---- the peer says nothing, or goes away ----
