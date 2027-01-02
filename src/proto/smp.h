@@ -25,6 +25,7 @@ struct bh_smp_secrets {
 	uint8_t peer_ltk[16], peer_rand[8], peer_irk[16];
 	uint8_t local_ltk[16], local_rand[8];
 	uint8_t c1_first[16], f5_key[16];
+	uint8_t early[4][17]; // keys that came before the event that says the link is encrypted
 	uint32_t passkey;
 	uint16_t peer_ediv, local_ediv;
 };
@@ -34,8 +35,9 @@ struct bh_smp_slot {
 	struct bh_smp *smp;
 	int ch; // its L2CAP channel, 0: the slot is free
 	uint16_t handle, serial;
-	uint8_t state, cap, method, round, job, ask, next_key, keys_from_peer, keys_from_us;
-	bool central, owes_done, asked_by_us, sc, bonding, driving, dead;
+	uint8_t state, cap, method, round, job, ask, early_n, keys_from_peer, keys_from_us;
+	bool central, owes_done, asked_by_us, sc, bonding, driving;
+	bool keyed;       // the controller has the key of this pairing
 	bool ltk_pending; // the controller wants a key and has not taken our answer
 	uint32_t expect;  // the codes the peer may send now
 	uint32_t have;    // what has arrived or been worked out

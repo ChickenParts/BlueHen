@@ -407,8 +407,8 @@ static void end(struct bh_smp_slot *s, enum state state)
 	s->state = state;
 	s->job = NO_JOB;
 	s->expect = s->have = 0;
-	s->ask = 0;
-	s->ltk_pending = false;
+	s->ask = s->early_n = 0;
+	s->ltk_pending = s->keyed = false;
 	s->deadline = s->ask_deadline = s->encrypt_at = 0;
 }
 static void wipe_queue(struct bh_smp_slot *s)
@@ -554,6 +554,7 @@ static void encrypt(struct bh_smp_slot *s)
 	}
 	int rc = bh_link_encrypt_le(p->links, s->handle, rand, ediv, key);
 	bh_wipe(key, sizeof key);
+	s->keyed = !rc;
 	if (rc == -BH_E_AGAIN)
 		s->encrypt_at = p->now + BH_PAIR_ENCRYPT_NS;
 	else if (rc && rc != -BH_E_NOENT && rc != -BH_E_NODEV) // else the link is going
@@ -590,6 +591,8 @@ static void answer_ltk(struct bh_smp *p, const struct bh_link *link, struct bh_s
 	}
 	int rc = bh_link_ltk_reply(p->links, link->handle, have ? key : NULL);
 	bh_wipe(key, sizeof key);
+	if (s)
+		s->keyed = have && !rc;
 	if (s && rc == -BH_E_AGAIN) {
 		memmove(s->ltk_rand, rand, 8); // for another try
 		s->ltk_ediv = ediv;
@@ -1316,6 +1319,14 @@ static void value_received(struct bh_smp_slot *s, const uint8_t *d)
 	switch (d[0]) {
 	case PAIRING_CONFIRM:
 		flip(k->peer_confirm, d + 1, 16);
+		// Ours sent back. In legacy pairing our random number would then check out too,
+		// c1 being the same for both sides, and with that number the passkey can be
+		// found by trying them all before the link is encrypted.
+		if (BH_BOUND(BH_B_SMP_CONFIRM_OURS,
+			     (s->have & H_SENT_CONFIRM) && bh_equal_ct(k->peer_confirm, k->confirm, 16))) {
+			refuse(s, BH_PAIR_FAILED, CONFIRM_FAILED);
+			return;
+		}
 		s->have |= H_PEER_CONFIRM;
 		break;
 	case PAIRING_RANDOM:
@@ -1381,6 +1392,37 @@ static void value_received(struct bh_smp_slot *s, const uint8_t *d)
 	drive(s);
 }
 
+// ---- keys that overtake the news of the encryption ----
+// Over USB events and data come by different ways, so the other side's first keys can be
+// here before Encryption Change is. They are kept until it comes: only once the
+// controller has the key, only from the side whose turn it is, only those due and in
+// their order (3.6.1). What was sent in the clear just before the encryption began cannot
+// be told from them.
+static bool keep_early(struct bh_smp_slot *s, const uint8_t *d, size_t len)
+{
+	if (s->state != WAIT_ENC || BH_BOUND(BH_B_SMP_EARLY_KEYED, !s->keyed) ||
+	    BH_BOUND(BH_B_SMP_EARLY_TURN, !s->central && s->keys_from_us))
+		return false;
+	// Encryption Information, Central Identification; Identity Information and Address
+	unsigned n = s->early_n + (s->keys_from_peer & ENC_KEY ? 0u : 2u);
+	if (n >= (s->keys_from_peer & ID_KEY ? 4u : 2u) ||
+	    BH_BOUND(BH_B_SMP_EARLY_DUE, d[0] != ENCRYPTION_INFORMATION + n))
+		return false;
+	memcpy(s->secrets.early[s->early_n++], d, len);
+	return true;
+}
+static void receive(struct bh_smp_slot *s, const uint8_t *d, size_t len);
+static void replay_early(struct bh_smp_slot *s)
+{
+	uint8_t early[4][17];
+	unsigned n = s->early_n;
+	memcpy(early, s->secrets.early, sizeof early);
+	s->early_n = 0;
+	for (unsigned i = 0; i < n && s->state == KEYS; i++)
+		receive(s, early[i], lengths[early[i][0]]);
+	bh_wipe(early, sizeof early);
+}
+
 // ---- the channel ----
 static void rx(void *arg, int ch, const uint8_t *d, size_t len)
 {
@@ -1393,8 +1435,11 @@ static void rx(void *arg, int ch, const uint8_t *d, size_t len)
 	// after a failure, and after the 30 s of 3.4, nothing more on this link
 	if (!s || BH_BOUND(BH_B_SMP_RX_DEAD, s->state >= SPENT))
 		return;
-	if (!len)
-		return;
+	if (len)
+		receive(s, d, len);
+}
+static void receive(struct bh_smp_slot *s, const uint8_t *d, size_t len)
+{
 	uint8_t code = d[0];
 	// 3.3: reserved codes are ignored
 	if (BH_BOUND(BH_B_SMP_RX_CODE, !code || code > KEYPRESS) || code >= sizeof lengths)
@@ -1426,6 +1471,8 @@ static void rx(void *arg, int ch, const uint8_t *d, size_t len)
 	// we never asked for keypresses (3.5.1); a few devices send them anyway
 	if (code == KEYPRESS && s->state == RUN && (s->method == TYPE || s->method == SHOW) && !(s->have & H_STAGE1))
 		return;
+	if (fits && keep_early(s, d, len))
+		return;
 	uint32_t want = s->state == REQ_SENT ? 1u << PAIRING_RESPONSE : s->expect;
 	if (BH_BOUND(BH_B_SMP_RX_ORDER, !(want & 1u << code))) {
 		refuse(s, BH_PAIR_FAILED, UNSPECIFIED);
@@ -1435,7 +1482,7 @@ static void rx(void *arg, int ch, const uint8_t *d, size_t len)
 		refuse(s, BH_PAIR_FAILED, INVALID_PARAMETERS);
 		return;
 	}
-	s->deadline = p->now + BH_SMP_TIMEOUT_NS;
+	s->deadline = s->smp->now + BH_SMP_TIMEOUT_NS;
 	s->expect &= ~(1u << code);
 	if (code == PAIRING_RESPONSE)
 		pairing_response(s, d);
@@ -1673,6 +1720,7 @@ void bh_smp_encrypted(struct bh_smp *p, const struct bh_link *l, int status, uin
 		s->expect = s->central || (s->have & H_KEYS_SENT) ? next_key(s) : 0;
 		s->deadline = now + BH_SMP_TIMEOUT_NS;
 		drive(s);
+		replay_early(s);
 		break;
 	case KEYS:
 		if (status)

@@ -64,6 +64,7 @@ static struct stack {
 	uint8_t smp_in[64], smp_out[64]; // the codes received and sent
 	unsigned n_in, n_out;
 	uint8_t pk[65];      // the last public key PDU we sent
+	uint8_t confirm[17], random[17]; // and Confirm and Random
 	uint16_t ltk_reply; // the last answer to the controller's question
 	int n_encrypt;
 } S[STACKS];
@@ -81,6 +82,15 @@ static unsigned n_secrets;
 static bool (*tamper)(int to, uint8_t *frame, size_t len);
 // Looks at an event on its way into stack `to`, and may change it.
 static void (*on_event)(int to, uint8_t *h4, size_t len);
+// Encryption Change reaches this stack only so much later, as over a transport that
+// carries events and data apart (USB).
+static struct {
+	bool on;
+	int to;
+	uint8_t ev[260];
+	size_t n;
+	uint64_t at; // 0: none is waiting
+} late;
 static unsigned fragment; // hand frames to the host in pieces of this size, 0 whole
 
 // ---- cryptography, answering now or later ----
@@ -234,6 +244,10 @@ static int to_controller(void *ctx, const uint8_t *h4, size_t len)
 			s->smp_out[s->n_out++] = code;
 		if (code == PUBLIC_KEY && len == 9 + 65)
 			memcpy(s->pk, h4 + 9, 65);
+		if (code == PAIRING_CONFIRM && len == 9 + 17)
+			memcpy(s->confirm, h4 + 9, 17);
+		if (code == PAIRING_RANDOM && len == 9 + 17)
+			memcpy(s->random, h4 + 9, 17);
 		if ((code == PAIRING_RANDOM || code == ENCRYPTION_INFORMATION || code == IDENTITY_INFORMATION) &&
 		    len == 9 + 17)
 			note_secret(h4 + 10, 16);
@@ -333,6 +347,12 @@ static void receive(int i, const uint8_t *p, size_t n)
 		memcpy(q, p, n);
 		if (on_event && p[0] == BH_H4_EVENT)
 			on_event(i, q, n);
+		if (late.on && i == late.to && p[0] == BH_H4_EVENT && p[1] == BH_EV_ENCRYPTION_CHANGE) {
+			memcpy(late.ev, q, n);
+			late.n = n;
+			late.at = now + SEC;
+			return;
+		}
 		to_stack(s, q, n);
 		return;
 	}
@@ -393,7 +413,12 @@ static void run_for(uint64_t ns)
 		}
 		if (did || crypto_one())
 			continue;
-		uint64_t next = UINT64_MAX;
+		if (late.at && now >= late.at) {
+			late.at = 0;
+			to_stack(&S[late.to], late.ev, late.n);
+			continue;
+		}
+		uint64_t next = late.at ? late.at : UINT64_MAX;
 		for (int i = 0; i < STACKS; i++) {
 			struct stack *s = &S[i];
 			sooner(&next, btsim_next(&s->sim));
@@ -439,6 +464,7 @@ static void fresh(void)
 	tamper = NULL;
 	on_event = NULL;
 	fragment = 0;
+	memset(&late, 0, sizeof late);
 }
 static void boot(void)
 {
@@ -1375,6 +1401,33 @@ static bool reflect(int to, uint8_t *f, size_t len)
 	}
 	return true;
 }
+// Our own Confirm and Random sent back. In legacy pairing they check out: c1 is the same
+// for both sides, and whoever has our Random can try all the passkeys before we encrypt.
+static bool reflect_values(int to, uint8_t *f, size_t len)
+{
+	if (to == T.to && len == 4 + 17 && (f[4] == PAIRING_CONFIRM || f[4] == PAIRING_RANDOM)) {
+		memcpy(f + 4, f[4] == PAIRING_CONFIRM ? S[to].confirm : S[to].random, 17);
+		T.done = true;
+	}
+	return true;
+}
+static void t_values_reflected(void)
+{
+	static const enum bh_io_cap caps[][2] = { { BH_IO_NONE, BH_IO_NONE },
+						  { BH_IO_KEYBOARD_ONLY, BH_IO_DISPLAY_ONLY },
+						  { BH_IO_DISPLAY_ONLY, BH_IO_KEYBOARD_ONLY } };
+	for (unsigned k = 0; k < sizeof caps / sizeof *caps; k++) {
+		fresh();
+		NO_SC[A] = true;
+		setup();
+		memset(&T, 0, sizeof T);
+		T.to = A;
+		tamper = reflect_values;
+		attacked(caps[k][0], caps[k][1]);
+		CHECK(both_failed(A, BH_PAIR_FAILED));
+		CHECK(sent(A, PAIRING_CONFIRM) && !sent(A, PAIRING_RANDOM));
+	}
+}
 static void t_keys_refused(void)
 {
 	for (int to = A; to <= B; to++) {
@@ -1601,6 +1654,77 @@ static void t_keys_out_of_place(void)
 				CHECK(failed(!to) && !S[to].kept[0].has_ltk && !S[to].kept[0].has_irk);
 			}
 		}
+}
+
+// The other side's keys overtake the event that says the link is encrypted.
+static void t_keys_overtake(void)
+{
+	for (int sc = 0; sc < 2; sc++)
+		for (int to = A; to <= B; to++) {
+			fresh();
+			NO_SC[A] = !sc;
+			setup();
+			late.on = true;
+			late.to = to;
+			paired(BH_IO_NONE, BH_IO_NONE);
+			CHECK(same_keys(sc) && S[A].got.has_irk == S[B].got.has_irk);
+			check_reconnection();
+		}
+}
+// Only the keys that are due, and each once, may do that.
+static void t_overtaking_refused(void)
+{
+	static const struct {
+		uint8_t code;
+		size_t len;
+		int to;
+	} bad[] = {
+		{ IDENTITY_INFORMATION, 17, A }, // one more than there are
+		{ ENCRYPTION_INFORMATION, 17, A }, // never with Secure Connections
+		{ SIGNING_INFORMATION, 17, A },
+		{ PAIRING_RANDOM, 17, A },
+		{ IDENTITY_INFORMATION, 17, B }, // the central's wait for the peripheral's
+	};
+	for (unsigned k = 0; k < sizeof bad / sizeof *bad; k++) {
+		fresh();
+		setup();
+		late.on = true;
+		late.to = bad[k].to;
+		pairable(B, BH_IO_NONE);
+		CHECK(pair(A, BH_IO_NONE) == 0);
+		settle();
+		CHECK(say(B, true, 0) == 0);
+		settle();
+		int to = bad[k].to;
+		CHECK(late.at && !S[to].n_done && received(A, IDENTITY_ADDRESS) == (to == A));
+		uint8_t p[17] = { bad[k].code, 1 };
+		inject(to, p, bad[k].len);
+		CHECK(done_with(to, BH_PAIR_FAILED));
+		finish();
+		CHECK(S[to].n_done == 1 && !S[to].kept[0].has_ltk);
+	}
+}
+// Before the key is handed over nothing can be encrypted: a key then is anyone's.
+static bool key_too_soon(int to, uint8_t *f, size_t len)
+{
+	(void)len;
+	if (to == A && f[4] == DHKEY_CHECK && !T.done) {
+		T.done = true;
+		static const uint8_t p[17] = { IDENTITY_INFORMATION, 1 };
+		CHECK(!S[B].n_done);
+		inject(B, p, sizeof p);
+		CHECK(done_with(B, BH_PAIR_FAILED));
+	}
+	return true;
+}
+static void t_key_too_soon(void)
+{
+	fresh();
+	setup();
+	memset(&T, 0, sizeof T);
+	tamper = key_too_soon;
+	attacked(BH_IO_NONE, BH_IO_NONE);
+	CHECK(T.done && failed(A) && !S[B].kept[0].has_ltk);
 }
 
 // ---- the peer says nothing, or goes away ----
@@ -2127,6 +2251,7 @@ int main(void)
 	t_identity();
 	t_wrong_values();
 	t_keys_refused();
+	t_values_reflected();
 	t_every_code(true, BH_IO_DISPLAY_YESNO, BH_IO_DISPLAY_YESNO);
 	t_every_code(false, BH_IO_NONE, BH_IO_NONE);
 	t_every_code(true, BH_IO_KEYBOARD_ONLY, BH_IO_DISPLAY_ONLY);
@@ -2136,6 +2261,9 @@ int main(void)
 	t_lengths(false, BH_IO_KEYBOARD_ONLY, BH_IO_DISPLAY_ONLY);
 	t_other_lengths();
 	t_keys_out_of_place();
+	t_keys_overtake();
+	t_overtaking_refused();
+	t_key_too_soon();
 	t_silence();
 	t_link_lost();
 	t_crypto_fails();
