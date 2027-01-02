@@ -190,7 +190,7 @@ Anything received over the air is hostile, and so is the controller.
 
 ### Cryptography
 
-Classic pairing runs in the controller. Low Energy pairing needs P-256, AES and AES-CMAC from the host. They come from OpenSSL through a small interface (`src/rt/crypto.h`: key pair, shared secret, AES block, CMAC, random), so a system can supply something else. No elliptic-curve code of our own.
+Classic pairing runs in the controller. Low Energy pairing needs P-256, AES and AES-CMAC from the host. They come from OpenSSL through a small interface (`include/bluehen/crypto.h`: key pair, shared secret, AES block, CMAC, random), so a system can supply something else. No elliptic-curve code of our own.
 
 ### Pairing policy is set per system
 
