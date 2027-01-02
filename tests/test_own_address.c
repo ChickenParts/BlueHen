@@ -83,7 +83,8 @@ static int host_out(void *ctx, const uint8_t *h4, size_t len)
 		memcpy(sent[n_sent].p, h4 + 4, sent[n_sent].n);
 		n_sent++;
 	}
-	if (h4[0] == BH_H4_COMMAND && op == fail_op && fail_left > 0) {
+	bool scan_off = op == OP_SCAN && !h4[4]; // never refused: the scan would go on unknown to us
+	if (h4[0] == BH_H4_COMMAND && op == fail_op && fail_left > 0 && !scan_off) {
 		fail_left--;
 		uint8_t st[7] = { 4, 0x0F, 4, fail_status, 1, (uint8_t)op, (uint8_t)(op >> 8) };
 		uint8_t cc[7] = { 4, 0x0E, 4, 1, (uint8_t)op, (uint8_t)(op >> 8), fail_status };
@@ -99,8 +100,9 @@ static void look(const uint8_t *h4)
 	if (h4[0] != BH_H4_COMMAND)
 		return;
 	uint16_t op = (uint16_t)(h4[1] | h4[2] << 8);
-	// 7.8.4: not to be asked while scanning or initiating
-	if (op == OP_SET_RANDOM && (S.scan.enabled || S.creating.pending))
+	// 7.8.4: not to be asked while scanning or initiating. (With a public address nothing
+	// depends on the register while connecting: discovery is refused, and asks again.)
+	if (op == OP_SET_RANDOM && (S.scan.enabled || (S.creating.pending && S.cfg.no_public_addr)))
 		changed_while_used++;
 	// from the public address, or from the static one
 	if (op == OP_CREATE && h4[4 + 12] && !(S.random_set && ours(S.random_addr)))
@@ -581,6 +583,131 @@ static void t_incoming(void)
 	}
 }
 
+// Everything above in any order, packets passing one at a time: whatever is asked when,
+// neither side uses the other's address, and afterwards everything still works.
+static uint32_t dice_state;
+static unsigned dice(unsigned n)
+{
+	dice_state ^= dice_state << 13;
+	dice_state ^= dice_state >> 17;
+	dice_state ^= dice_state << 5;
+	return dice_state % n;
+}
+static void deliver_one(void)
+{
+	if (qh == qt)
+		return;
+	struct pkt e = q[qh++ % QN];
+	if (e.to_host) {
+		bh_hci_rx(&H, e.b, e.n, now);
+	} else {
+		look(e.b);
+		btsim_rx(&S, e.b, e.n, now);
+	}
+	if (S.scan.enabled && S.scan.type == 1 && (S.scan.own_type != 1 || ours(S.random_addr)))
+		scanned_as_ourselves++;
+}
+static void any_step(void)
+{
+	static const uint16_t ops[] = { OP_SET_RANDOM, OP_SCAN_PARAMS, OP_SCAN, OP_CREATE, BH_OP_INQUIRY,
+					BH_OP_INQUIRY_CANCEL, BH_OP_REMOTE_NAME_REQUEST, BH_OP_REMOTE_NAME_CANCEL };
+	switch (dice(16)) {
+	case 0: {
+		unsigned k = 1 + dice(3);
+		bh_disc_start(&D, k & 1, k & 2, now);
+		break;
+	}
+	case 1: bh_disc_stop(&D, now); break;
+	case 2: bh_disc_pause(&D, true, now); break;
+	case 3: bh_disc_pause(&D, false, now); break;
+	case 4: bh_disc_watch(&D, dice(2), now); break;
+	case 5: case 6: connect_to(dice(3) ? PEER : NOBODY); break;
+	case 7: bh_link_cancel(&L, now); break;
+	case 8:
+		for (unsigned i = 0; i < BH_CONN_MAX; i++)
+			if (L.slots[i].pub.used)
+				bh_link_disconnect(&L, L.slots[i].pub.handle, 0x13, now);
+		break;
+	case 9: run_for(dice(30) * 100 * MS); break;
+	case 10: run_for(dice(15) * SEC); break;
+	case 11:
+		if (!dice(6)) {
+			fail_op = ops[dice(8)];
+			fail_status = dice(2) ? 0x0C : 0x1F;
+			fail_left = 1;
+		}
+		break;
+	case 12:
+		if (!dice(10))
+			bh_hci_lost(&H, now);
+		break;
+	case 13: bh_link_own_address(&L, dice(4) ? STATIC : NULL); break;
+	default:
+		for (unsigned n = dice(4); n; n--)
+			deliver_one();
+	}
+}
+#ifndef ORDERS
+#define ORDERS 60 // another number with -D, to look longer
+#endif
+static void t_any_order(void)
+{
+	for (uint32_t seed = 1; seed <= ORDERS; seed++) {
+		int before = fails;
+		dice_state = seed * 2654435761u | 1;
+		bring_up(seed & 1, true);
+		// the classic peer and the controller that cannot do both, for the radio's other uses
+		S.cfg.n_peers = 2;
+		memcpy(S.cfg.peers[1].addr, NOBODY, 6);
+		S.cfg.peers[1].addr[0] = 0x0A;
+		S.cfg.peers[1].classic = true;
+		S.cfg.peers[1].rssi = -40;
+		snprintf(S.cfg.peers[1].name, sizeof S.cfg.peers[1].name, "x");
+		S.cfg.refuse_scan_during_inquiry = seed & 2;
+		for (int i = 0; i < 300; i++) {
+			any_step();
+			if (n_sent > 1500)
+				n_sent = 0;
+		}
+		CHECK(honest());
+		// and now in order
+		fail_left = 0;
+		bh_link_cancel(&L, now);
+		run_for(60 * SEC);
+		for (unsigned i = 0; i < BH_CONN_MAX; i++)
+			if (L.slots[i].pub.used)
+				bh_link_disconnect(&L, L.slots[i].pub.handle, 0x13, now);
+		run_for(30 * SEC);
+		CHECK(H.state == BH_HCI_READY && !H.random_held);
+		CHECK(bh_link_own_address(&L, STATIC) == 0);
+		bh_disc_watch(&D, true, now);
+		CHECK(bh_disc_start(&D, true, true, now) == 0);
+		bh_disc_pause(&D, true, now);
+		run_for(5 * SEC);
+		CHECK(bh_disc_quiet(&D) && !S.scan.enabled && !S.inquiry.running);
+		int ups = n_up;
+		CHECK(connect_to(PEER) == 0);
+		run_for(1 * SEC);
+		CHECK(n_up == ups + 1 && own_is(seed & 1 ? PUBLIC : STATIC, !(seed & 1)));
+		bh_disc_pause(&D, false, now);
+		bool active = false;
+		for (int i = 0; i < 40 && !active; i++) {
+			run_for(1 * SEC);
+			active = scans_actively();
+		}
+		CHECK(active);
+		bh_disc_stop(&D, now);
+		run_for(5 * SEC);
+		CHECK(S.scan.enabled && S.scan.type == 0 && S.scan.own_type == !(seed & 1));
+		CHECK((seed & 1) || ours(S.random_addr));
+		CHECK(honest());
+		if (fails != before) {
+			printf("  order %u\n", (unsigned)seed);
+			break;
+		}
+	}
+}
+
 int main(void)
 {
 	t_static_addresses();
@@ -592,5 +719,6 @@ int main(void)
 	t_refused_address();
 	t_cancel_and_reset();
 	t_incoming();
+	t_any_order();
 	return check_done();
 }
