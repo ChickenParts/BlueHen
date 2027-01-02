@@ -161,6 +161,7 @@ static struct sc {
 	uint16_t silent;        // opcode never answered
 	uint16_t bad_status_op; // answered with status 0x0C
 	uint16_t short_ret_op;  // answered with one return octet too few
+	uint8_t bd_addr[6];
 	bool answer;
 } S;
 static int answered; // index in W of the next command to answer
@@ -200,6 +201,7 @@ static void sc_default(void)
 	S.le_pkts = 4;
 	S.ncmd = 1;
 	S.accept = 8;
+	memcpy(S.bd_addr, (const uint8_t[]){ 1, 2, 3, 4, 5, 6 }, 6);
 	S.answer = true;
 	answered = 0;
 }
@@ -236,12 +238,10 @@ static void sc_run(void)
 			memcpy(ret, S.feat, 8);
 			rl = 8;
 			break;
-		case BH_OP_READ_BD_ADDR: {
-			uint8_t a[6] = { 1, 2, 3, 4, 5, 6 };
-			memcpy(ret, a, 6);
+		case BH_OP_READ_BD_ADDR:
+			memcpy(ret, S.bd_addr, 6);
 			rl = 6;
 			break;
-		}
 		case BH_OP_READ_CLASS_OF_DEVICE:
 			ret[0] = 0x04;
 			ret[1] = 0x01;
@@ -335,6 +335,25 @@ static const uint16_t INIT_SEQ[] = {
 	BH_OP_LE_READ_LOCAL_FEATURES, BH_OP_LE_READ_ACCEPT_LIST_SIZE,
 };
 #define N_INIT ((int)(sizeof INIT_SEQ / sizeof INIT_SEQ[0]))
+
+// 7.4.6: a controller without a public address answers all zeroes. Flash that was never
+// written reads as all ones. Neither is an address; anything else is.
+static void a_no_public_address(void)
+{
+	static const struct { uint8_t a[6]; bool real; } k[] = {
+		{ { 0 }, false },
+		{ { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, false },
+		{ { 1 }, true },
+		{ { 0, 0, 0, 0, 0, 1 }, true },
+		{ { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE }, true },
+	};
+	for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+		sc_default();
+		memcpy(S.bd_addr, k[i].a, 6);
+		ready_up();
+		CHECK(B.state == BH_HCI_READY && B.have_bdaddr == k[i].real);
+	}
+}
 
 static void a_init_capability(void)
 {
@@ -1285,6 +1304,7 @@ static void a_events(void)
 int main(void)
 {
 	a_init_capability();
+	a_no_public_address();
 	a_start_values();
 	a_spec_literals();
 	a_credits();

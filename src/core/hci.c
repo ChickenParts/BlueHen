@@ -413,6 +413,18 @@ static void init_done(struct bh_hci *h)
 	set_state(h, BH_HCI_READY);
 }
 
+// 7.4.6: a controller without a public address answers all zeroes. All ones is what
+// memory that was never written reads as: no address either.
+static bool public_address(const uint8_t a[6])
+{
+	bool zeros = true, ones = true;
+	for (int i = 0; i < 6; i++) {
+		zeros = zeros && a[i] == 0;
+		ones = ones && a[i] == 0xFF;
+	}
+	return !BH_BOUND(BH_B_BDADDR_NONE, zeros || ones);
+}
+
 // The answer to the initialization step in flight. `ret` follows the status octet.
 static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size_t rl)
 {
@@ -440,8 +452,10 @@ static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size
 		h->bredr = !feature(h, BH_FEAT_NO_BREDR);
 		break;
 	case S_BDADDR:
-		memcpy(h->bdaddr, ret, 6);
-		h->have_bdaddr = true;
+		if (public_address(ret)) {
+			memcpy(h->bdaddr, ret, 6);
+			h->have_bdaddr = true;
+		}
 		break;
 	case S_CLASS:
 		memcpy(h->class_of_device, ret, 3);
@@ -478,6 +492,7 @@ static void init_complete(struct bh_hci *h, int status, const uint8_t *ret, size
 static void forget_controller(struct bh_hci *h)
 {
 	h->le = h->bredr = h->have_bdaddr = h->ssp = h->secure_connections = false;
+	memset(h->bdaddr, 0, sizeof h->bdaddr);
 	memset(h->supported, 0, sizeof h->supported);
 	memset(h->features, 0, sizeof h->features);
 	memset(h->le_features, 0, sizeof h->le_features);
