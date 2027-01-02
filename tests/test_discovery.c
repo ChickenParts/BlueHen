@@ -509,6 +509,210 @@ static void t_random(void)
 	}
 }
 
+// ---- pausing ----
+// Nothing of discovery's runs in the controller, and it says so.
+static bool idle(void)
+{
+	return bh_disc_quiet(&D) && !S.inquiry.running && !S.scan.enabled && !S.name_req.pending;
+}
+static void two_classic_one_le(void)
+{
+	no_peers();
+	add_peer(1, true, false, "near", -30);
+	add_peer(2, true, false, "far", -80);
+	add_peer(3, false, true, NULL, -50);
+	bring_up();
+}
+static int names_asked(uint8_t id)
+{
+	int n = 0;
+	for (int i = 0; i < n_sent; i++)
+		n += sent[i].op == BH_OP_REMOTE_NAME_REQUEST && sent[i].p[0] == id;
+	return n;
+}
+
+static void t_pause(void)
+{
+	two_classic_one_le();
+	bh_disc_start(&D, true, true, now);
+	run_for(10250 * MS); // the inquiry is over and the first name is being asked
+	CHECK(D.name_pending && S.scan.enabled && !bh_disc_quiet(&D));
+	bh_disc_pause(&D, true, now);
+	CHECK(!bh_disc_quiet(&D)); // its commands are not answered yet
+	deliver();
+	run_for(100 * MS);
+	CHECK(idle() && bh_disc_next(&D) == UINT64_MAX);
+	// discovery is still on for those who asked for it
+	CHECK(bh_disc_active(&D) && active_on == 1 && active_off == 0 && devices() == 3 && n_removed == 0);
+	int quiet = n_sent;
+	bh_disc_pause(&D, true, now); // twice
+	run_for(2 * BH_DEVICE_TTL_NS);
+	CHECK(n_sent == quiet && idle() && devices() == 3 && n_removed == 0);
+	bh_disc_pause(&D, false, now);
+	CHECK(devices() == 3);
+	run_for(100 * MS);
+	CHECK(S.scan.enabled && active_on == 1);
+	// the same address, and the name that was cut off is asked again
+	CHECK(random_asked == 1 && devices() == 3 && n_removed == 0);
+	run_for(25 * SEC);
+	CHECK(count_sent(BH_OP_INQUIRY) >= 2 && names_asked(1) == 2 && names_asked(2) == 1);
+	CHECK(!strcmp(dev(1, false)->name, "near") && !strcmp(dev(2, false)->name, "far"));
+	bh_disc_pause(&D, false, now); // not paused: nothing
+	run_for(30 * SEC);
+	CHECK(names_asked(1) == 2 && names_asked(2) == 1);
+	// what was not heard through the pause is given its full time again, and then removed
+	two_classic_one_le();
+	bh_disc_start(&D, false, true, now);
+	run_for(1 * SEC);
+	bh_disc_pause(&D, true, now);
+	run_for(2 * BH_DEVICE_TTL_NS);
+	C.n_peers = 0;
+	S.cfg.n_peers = 0;
+	bh_disc_pause(&D, false, now);
+	run_for(BH_DEVICE_TTL_NS - SEC);
+	CHECK(devices() == 1 && n_removed == 0);
+	run_for(2 * SEC);
+	CHECK(devices() == 0 && n_removed == 1);
+}
+
+static void t_pause_early(void)
+{
+	// paused before the first command is answered
+	two_classic_one_le();
+	bh_disc_start(&D, true, true, now);
+	bh_disc_pause(&D, true, now);
+	CHECK(!bh_disc_quiet(&D));
+	run_for(1 * SEC);
+	CHECK(idle() && count_sent(BH_OP_INQUIRY) == 1 && count_sent(BH_OP_INQUIRY_CANCEL) == 1 && count_scan(1) == 0);
+	// paused before anything was started: nothing goes out at all
+	two_classic_one_le();
+	bh_disc_pause(&D, true, now);
+	CHECK(bh_disc_quiet(&D));
+	CHECK(bh_disc_start(&D, true, true, now) == 0 && bh_disc_active(&D) && active_on == 1);
+	run_for(30 * SEC);
+	CHECK(n_sent == 0 && random_asked == 0 && bh_disc_next(&D) == UINT64_MAX);
+	// stopped and started while paused
+	bh_disc_stop(&D, now);
+	CHECK(!bh_disc_active(&D) && active_off == 1);
+	CHECK(bh_disc_start(&D, false, true, now) == 0 && active_on == 2);
+	run_for(1 * SEC);
+	CHECK(n_sent == 0);
+	bh_disc_pause(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && !S.inquiry.running && random_asked == 1);
+	bh_disc_pause(&D, true, now);
+	bh_disc_stop(&D, now);
+	run_for(1 * SEC);
+	int quiet = n_sent;
+	bh_disc_pause(&D, false, now);
+	run_for(30 * SEC);
+	CHECK(n_sent == quiet && idle());
+	// paused and unpaused with nothing answered in between
+	two_classic_one_le();
+	bh_disc_start(&D, true, true, now);
+	run_for(1 * SEC);
+	bh_disc_pause(&D, true, now);
+	bh_disc_pause(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.inquiry.running);
+}
+
+static void t_pause_reset(void)
+{
+	// the controller is initialized again while discovery is paused: it stays paused
+	two_classic_one_le();
+	bh_disc_start(&D, true, true, now);
+	run_for(1 * SEC);
+	bh_disc_pause(&D, true, now);
+	bh_hci_lost(&H, now); // in the middle of ending things
+	run_for(5 * SEC);
+	CHECK(H.state == BH_HCI_READY && bh_disc_active(&D));
+	CHECK(count_sent(BH_OP_INQUIRY) == 1 && count_scan(1) == 1 && idle());
+	bh_disc_pause(&D, false, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled && S.inquiry.running);
+	// the controller went away: a pause is over with everything else
+	bh_disc_pause(&D, true, now);
+	bh_disc_reset(&D);
+	run_for(1 * SEC);
+	bh_disc_start(&D, false, true, now);
+	run_for(1 * SEC);
+	CHECK(S.scan.enabled);
+}
+
+// Whatever the controller refuses while things are being ended, it becomes quiet.
+static void t_pause_refused(void)
+{
+	// the inquiry has just ended, so Inquiry Cancel fails
+	two_classic_one_le();
+	bh_disc_start(&D, true, false, now);
+	run_for(1 * SEC);
+	S.inquiry.running = false;
+	bh_disc_pause(&D, true, now);
+	deliver();
+	CHECK(count_sent(BH_OP_INQUIRY_CANCEL) == 1 && idle());
+	// the name has just arrived, or the controller forgot: Remote Name Request Cancel fails
+	two_classic_one_le();
+	bh_disc_start(&D, true, false, now);
+	run_for(10250 * MS);
+	CHECK(D.name_pending);
+	S.name_req.pending = false;
+	bh_disc_pause(&D, true, now);
+	deliver();
+	CHECK(count_sent(BH_OP_REMOTE_NAME_CANCEL) == 1 && idle());
+	// a cancel is not over until the request it cancels has completed (7.1.20)
+	two_classic_one_le();
+	bh_disc_start(&D, true, false, now);
+	run_for(10250 * MS);
+	S.name_req.pending = false;
+	fail_op = BH_OP_REMOTE_NAME_CANCEL; // answered "success" with no completion
+	fail_status = 0;
+	fail_left = 1;
+	bh_disc_pause(&D, true, now);
+	deliver();
+	CHECK(!bh_disc_quiet(&D));
+	uint8_t nmc[255] = { 0x02, 1, 0x22, 0x33, 0x44, 0x55, 0x66 };
+	bh_disc_event(&D, BH_EV_REMOTE_NAME_COMPLETE, nmc, 255, now);
+	CHECK(bh_disc_quiet(&D) && count_sent(BH_OP_REMOTE_NAME_CANCEL) == 1);
+	// and one that never completes is given up
+	two_classic_one_le();
+	bh_disc_start(&D, true, false, now);
+	run_for(10250 * MS);
+	S.name_req.pending = false;
+	fail_op = BH_OP_REMOTE_NAME_CANCEL;
+	fail_status = 0;
+	fail_left = 1;
+	bh_disc_pause(&D, true, now);
+	deliver();
+	CHECK(!bh_disc_quiet(&D) && bh_disc_next(&D) != UINT64_MAX);
+	run_for(3 * SEC);
+	CHECK(bh_disc_quiet(&D) && count_sent(BH_OP_REMOTE_NAME_CANCEL) == 1 && bh_disc_next(&D) == UINT64_MAX);
+	// scanning cannot be switched off, or on
+	two_classic_one_le();
+	bh_disc_start(&D, false, true, now);
+	run_for(1 * SEC);
+	fail_op = BH_OP_LE_SET_SCAN_ENABLE;
+	fail_status = 0x1F;
+	fail_left = 1;
+	bh_disc_pause(&D, true, now);
+	deliver();
+	CHECK(bh_disc_quiet(&D));
+	run_for(5 * SEC);
+	CHECK(bh_disc_quiet(&D));
+	static const uint16_t ops[] = { BH_OP_INQUIRY, BH_OP_LE_SET_RANDOM_ADDRESS, BH_OP_LE_SET_SCAN_PARAMETERS,
+					BH_OP_LE_SET_SCAN_ENABLE };
+	for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++) {
+		two_classic_one_le();
+		fail_op = ops[i];
+		fail_status = 0x1F;
+		fail_left = 100;
+		bh_disc_start(&D, true, true, now);
+		bh_disc_pause(&D, true, now);
+		run_for(5 * SEC);
+		CHECK(idle() && bh_disc_next(&D) == UINT64_MAX);
+	}
+}
+
 // ---- events by hand ----
 static void event(uint8_t code, const uint8_t *p, size_t len)
 {
@@ -719,6 +923,10 @@ int main(void)
 	t_alternate();
 	t_failures();
 	t_random();
+	t_pause();
+	t_pause_early();
+	t_pause_reset();
+	t_pause_refused();
 	t_events();
 	t_table();
 	t_expiry();

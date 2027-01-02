@@ -50,8 +50,10 @@ struct bh_disc_entry {
 struct bh_disc {
 	struct bh_hci *hci;
 	struct bh_disc_io io;
-	uint64_t now, session_start, retry_at, inquiry_deadline, name_deadline, turn_until;
-	bool want_classic, want_le;
+	uint64_t now, session_start, retry_at, inquiry_deadline, name_deadline, turn_until, resumed_at;
+	bool want_classic, want_le, paused;
+	bool name_ending; // cancelled; Remote Name Request Complete is still to come
+	bool name_again;  // cancelled for a pause: ask this name again
 	uint8_t busy, generation; // the one command of ours that is unanswered
 	bool pumping, alternate, inquiring, scanning, name_pending;
 	bool random_asked, have_addr, addr_set, params_set;
@@ -65,6 +67,19 @@ void bh_disc_init(struct bh_disc *, struct bh_hci *, const struct bh_disc_io *);
 int bh_disc_start(struct bh_disc *, bool classic, bool le, uint64_t now);
 void bh_disc_stop(struct bh_disc *, uint64_t now);
 bool bh_disc_active(const struct bh_disc *);
+// Hold discovery back while something else needs the radio, such as a connection being
+// made. Discovery stays active for those who asked for it (no active() call, devices and
+// names are kept), but the inquiry, the scan and a name request are ended and none is
+// started. Devices do not expire. Unpaused it goes on, and gives every device its full
+// time again. Calling it twice is the same as once. It lasts across a controller reset,
+// and ends with bh_disc_reset().
+void bh_disc_pause(struct bh_disc *, bool paused, uint64_t now);
+// Nothing of discovery's runs in the controller and no command of its is unanswered.
+// After bh_disc_pause(true), this is when a connection can be made. There is no callback:
+// it only changes inside a call into this bh_disc, so ask again after each one (the
+// events, command answers, states and ticks passed on; bh_disc_next() covers the time
+// limits).
+bool bh_disc_quiet(const struct bh_disc *);
 void bh_disc_random(struct bh_disc *, const void *buf, size_t len, uint64_t now);
 // The core's callbacks, passed on.
 void bh_disc_event(struct bh_disc *, uint8_t code, const uint8_t *p, size_t len, uint64_t now);

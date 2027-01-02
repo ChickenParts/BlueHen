@@ -11,6 +11,7 @@
 #define INQUIRY_UNITS 8                  // 10.24 s, 7.1.1
 #define INQUIRY_TIMEOUT (15 * SEC)       // no Inquiry Complete by then: ask again
 #define NAME_TIMEOUT (20 * SEC)          // no completion by then: cancel
+#define NAME_END_TIMEOUT (2 * SEC)       // no completion after a cancel: take it as over
 #define RETRY (1 * SEC)                  // after a command failed
 #define GIAC 0x9E8B33u                   // general inquiry access code, Assigned Numbers 2.1
 #define SCAN_INTERVAL 0x0012             // 11.25 ms, 7.8.10
@@ -74,9 +75,13 @@ static bool address_usable(const struct bh_disc *d, const uint8_t a[6])
 // Takes one step. False when there is nothing to send now.
 static bool step(struct bh_disc *d)
 {
-	bool classic = want_classic(d), le = want_le(d);
-	if (d->name_pending && !classic)
+	// Paused, nothing is wanted: what runs is ended and nothing is started.
+	bool held = BH_BOUND(BH_B_DISC_PAUSED, d->paused);
+	bool classic = !held && want_classic(d), le = !held && want_le(d);
+	if (d->name_pending && !d->name_ending && !classic) {
+		d->name_again = held;
 		return command(d, K_NAME_CANCEL, BH_OP_REMOTE_NAME_CANCEL, d->name_addr, 6);
+	}
 	if (d->inquiring && !classic)
 		return command(d, K_INQUIRY_CANCEL, BH_OP_INQUIRY_CANCEL, NULL, 0);
 
@@ -122,6 +127,8 @@ static bool step(struct bh_disc *d)
 	const uint8_t on[2] = { 1, 0 }; // 7.8.11: duplicates kept, for the signal strength
 	return command(d, K_ENABLE, BH_OP_LE_SET_SCAN_ENABLE, on, 2);
 }
+
+static struct bh_disc_entry *lookup(struct bh_disc *, const uint8_t addr[6], bool random);
 
 static void pump(struct bh_disc *d)
 {
@@ -179,6 +186,20 @@ void bh_disc_stop(struct bh_disc *d, uint64_t now)
 	d->retry_at = 0;
 	pump(d);
 }
+
+void bh_disc_pause(struct bh_disc *d, bool paused, uint64_t now)
+{
+	d->now = now;
+	if (d->paused == paused)
+		return;
+	d->paused = paused;
+	d->retry_at = 0; // what has to end, ends now
+	if (!paused)
+		d->resumed_at = now;
+	pump(d);
+}
+
+bool bh_disc_quiet(const struct bh_disc *d) { return !d->busy && !d->inquiring && !d->scanning && !d->name_pending; }
 
 void bh_disc_random(struct bh_disc *d, const void *buf, size_t len, uint64_t now)
 {
@@ -249,11 +270,22 @@ void bh_disc_cmd_done(struct bh_disc *d, uint32_t cookie, uint16_t op, int statu
 		break;
 	case K_NAME:
 		d->name_pending = ok;
+		d->name_ending = d->name_again = false;
 		d->name_deadline = now + NAME_TIMEOUT;
 		retry = false;
 		break;
 	case K_NAME_CANCEL:
-		d->name_pending = false;
+		// 7.1.20: the request is over when its completion comes, after this answer. A
+		// refusal means there was nothing left to cancel.
+		if (!ok) {
+			d->name_pending = false;
+		} else if (d->name_pending) {
+			d->name_ending = true;
+			d->name_deadline = now + NAME_END_TIMEOUT;
+			struct bh_disc_entry *e = lookup(d, d->name_addr, false);
+			if (d->name_again && e)
+				e->name_tried = false;
+		}
 		retry = false;
 		break;
 	}
@@ -267,7 +299,7 @@ static void forget(struct bh_disc *d)
 {
 	d->generation++;
 	d->busy = K_NONE;
-	d->scanning = d->addr_set = d->params_set = d->inquiring = d->name_pending = false;
+	d->scanning = d->addr_set = d->params_set = d->inquiring = d->name_pending = d->name_ending = false;
 	d->retry_at = d->turn_until = 0;
 }
 
@@ -289,6 +321,7 @@ void bh_disc_reset(struct bh_disc *d)
 	}
 	wish(d, false, false);
 	forget(d);
+	d->paused = false;
 	d->have_addr = d->random_asked = d->alternate = false;
 }
 
@@ -454,7 +487,7 @@ void bh_disc_event(struct bh_disc *d, uint8_t code, const uint8_t *p, size_t len
 		if (BH_BOUND(BH_B_DISC_NAME_LEN, len != 255))
 			return;
 		if (d->name_pending && !memcmp(p + 1, d->name_addr, 6))
-			d->name_pending = false;
+			d->name_pending = d->name_ending = false;
 		struct bh_disc_entry *e = lookup(d, p + 1, false);
 		if (p[0] == 0 && e && e->d.classic && bh_device_set_name(&e->d, p + 7, 248, true))
 			report(d, &e->d, BH_DEV_CHANGED);
@@ -475,7 +508,12 @@ static bool expires(const struct bh_disc *d, const struct bh_disc_entry *e, uint
 {
 	if (!e->used || !bh_disc_active(d) || e->d.bonded || e->d.connected)
 		return false;
+	// Nothing is heard while paused, so nothing is missed then.
+	if (BH_BOUND(BH_B_DISC_EXPIRE_PAUSED, d->paused))
+		return false;
 	uint64_t from = e->d.seen > d->session_start ? e->d.seen : d->session_start;
+	if (d->resumed_at > from)
+		from = d->resumed_at;
 	*at = from + BH_DEVICE_TTL_NS + 1;
 	return true;
 }
@@ -493,7 +531,9 @@ void bh_disc_tick(struct bh_disc *d, uint64_t now)
 	}
 	if (d->inquiring && now >= d->inquiry_deadline)
 		d->inquiring = false;
-	if (d->name_pending && now >= d->name_deadline && !d->busy && ready(d))
+	if (d->name_pending && d->name_ending && now >= d->name_deadline)
+		d->name_pending = d->name_ending = false;
+	if (d->name_pending && !d->name_ending && now >= d->name_deadline && !d->busy && ready(d))
 		command(d, K_NAME_CANCEL, BH_OP_REMOTE_NAME_CANCEL, d->name_addr, 6);
 	pump(d);
 }
@@ -515,7 +555,8 @@ uint64_t bh_disc_next(const struct bh_disc *d)
 	if (d->name_pending && !d->busy)
 		earlier(&best, d->name_deadline);
 	// Times already reached would spin a caller while something else holds us back.
-	if (d->retry_at > d->now && (bh_disc_active(d) || d->scanning))
+	bool running = d->scanning || d->inquiring || d->name_pending;
+	if (d->retry_at > d->now && (running || (bh_disc_active(d) && !d->paused)))
 		earlier(&best, d->retry_at);
 	if (d->alternate && d->want_classic && d->want_le && d->turn_until > d->now)
 		earlier(&best, d->turn_until);
