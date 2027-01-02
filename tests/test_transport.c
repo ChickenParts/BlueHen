@@ -65,6 +65,12 @@ static void spin(unsigned ms)
 	bh_loop_run(L);
 }
 
+// Runs the loop until it has happened, so that a busy machine only makes it slower; gives
+// up after 10 s. What must not happen gets a spin() after that.
+#define UNTIL(cond)                                                                                                    \
+	for (uint64_t end_ = bh_now_ns() + 10000 * BH_MS; !(cond) && bh_now_ns() < end_;)                             \
+	spin(1)
+
 static int srv = -1;
 static char path[64];
 // A transport connected to us; our end of the connection.
@@ -79,7 +85,7 @@ static int connected(void)
 	CHECK(T != NULL && err == 0);
 	CHECK(n_up == 0); // nothing before open returns
 	int fd = accept(srv, NULL, NULL);
-	spin(5);
+	UNTIL(n_up);
 	CHECK(n_up == 1);
 	return fd;
 }
@@ -128,7 +134,7 @@ static void t_stream(void)
 		put(fd, stream, cut);
 		spin(1);
 		put(fd, stream + cut, sizeof stream - cut);
-		spin(1);
+		UNTIL(n_rx >= 3);
 		CHECK(n_rx == 3 && rx_n[0] == 7 && rx_n[1] == 8 && rx_n[2] == 3 && !memcmp(rx[1], stream + 7, 8));
 	}
 	// a byte at a time
@@ -137,12 +143,13 @@ static void t_stream(void)
 		put(fd, stream + i, 1);
 		spin(1);
 	}
+	UNTIL(n_rx >= 3);
 	CHECK(n_rx == 3 && n_gone == 0);
 	// the largest packet
 	static uint8_t big[BH_H4_MAX] = { 2, 1, 0, (uint8_t)(BH_H4_MAX - 5), (uint8_t)((BH_H4_MAX - 5) >> 8) };
 	n_rx = 0;
 	put(fd, big, sizeof big);
-	spin(10);
+	UNTIL(n_rx);
 	CHECK(n_rx == 1 && rx_n[0] == BH_H4_MAX);
 	// our packets arrive
 	CHECK(bh_transport_send(T, (const uint8_t[]){ 1, 3, 12, 0 }, 4) == 0);
@@ -151,7 +158,7 @@ static void t_stream(void)
 	CHECK(bh_transport_send(T, got, 0) == -EINVAL && bh_transport_send(T, big, BH_H4_MAX + 1) == -EINVAL);
 	// the other end closes: gone, once
 	close(fd);
-	spin(30);
+	UNTIL(n_gone);
 	CHECK(n_gone == 1);
 	CHECK(bh_transport_send(T, got, 4) == -EPIPE);
 	spin(10);
@@ -166,7 +173,8 @@ static void t_bad_input(void)
 	for (int i = 0; i < 3; i++) {
 		int fd = connected();
 		put(fd, bad[i], len[i]);
-		spin(20);
+		UNTIL(n_gone);
+		spin(2);
 		CHECK(n_gone == 1 && n_rx == 0);
 		drop(fd);
 	}
@@ -174,7 +182,8 @@ static void t_bad_input(void)
 	int fd = connected();
 	close_in_rx = true;
 	put(fd, (const uint8_t[]){ 4, 1, 0, 4, 1, 0, 9 }, 7);
-	spin(20);
+	UNTIL(n_rx);
+	spin(2);
 	CHECK(n_rx == 1 && n_gone == 0 && T == NULL);
 	drop(fd);
 }
@@ -196,9 +205,10 @@ static void t_queue(void)
 	fcntl(fd, F_SETFL, O_NONBLOCK);
 	static uint8_t in[4000];
 	size_t at = 0;
-	int got = 0, idle = 0;
+	int got = 0;
+	uint64_t end = bh_now_ns() + 10000 * BH_MS;
 	bool ok = true;
-	while (idle < 5) {
+	while (got < queued && bh_now_ns() < end) {
 		ssize_t n = read(fd, in + at, sizeof in - at);
 		if (n > 0) {
 			at += (size_t)n;
@@ -207,10 +217,8 @@ static void t_queue(void)
 				got++;
 				at = 0;
 			}
-			idle = 0;
 		} else {
-			idle++;
-			spin(2);
+			spin(1);
 		}
 	}
 	CHECK(ok && got == queued && at == 0);
