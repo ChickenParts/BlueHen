@@ -6,6 +6,8 @@
 #include "bluehen/transport.h"
 #include "rt/clock.h"
 #include "rt/loop.h"
+#include "rt/thread.h"
+#include "rt/unix.h"
 #include "transport/h4frame.h"
 #include "transport/linux.h"
 #include <errno.h>
@@ -13,6 +15,9 @@
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static struct bh_loop *L;
@@ -292,6 +297,62 @@ static void t_registry(void)
 #endif
 }
 
+// Whoever waits for the socket's file to appear can connect at once.
+static atomic_bool stop_probing;
+static atomic_int refused, probed;
+static int probe(void *arg)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	memcpy(a.sun_path, arg, strlen(arg) + 1);
+	while (!stop_probing) {
+		if (access(a.sun_path, F_OK))
+			continue;
+		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+		if (connect(fd, (struct sockaddr *)&a, sizeof a) && errno == ECONNREFUSED)
+			refused++;
+		close(fd);
+		probed++;
+	}
+	return 0;
+}
+static void t_listen(void)
+{
+	static char name[64];
+	static int fds[40];
+	snprintf(name, sizeof name, "listen-test-%d.sock", (int)getpid());
+	thrd_t t;
+	CHECK(thrd_create(&t, probe, name) == thrd_success);
+	for (int i = 0; i < 40; i++) {
+		fds[i] = bh_unix_listen(name, 0600);
+		CHECK(fds[i] >= 0);
+		struct stat st;
+		CHECK(stat(name, &st) == 0 && (st.st_mode & 0777) == 0600);
+		for (int seen = probed, n = 0; probed == seen && n < 1000; n++)
+			sched_yield();
+		unlink(name);
+	}
+	stop_probing = true;
+	thrd_join(t, NULL);
+	CHECK(probed > 0 && refused == 0);
+	for (int i = 0; i < 40; i++)
+		close(fds[i]);
+	// no name left behind, a socket in use and another kind of file are left alone
+	char other[80];
+	snprintf(other, sizeof other, "%s.new", name);
+	CHECK(access(name, F_OK) && access(other, F_OK));
+	int fd = bh_unix_listen(name, 0600);
+	CHECK(fd >= 0 && bh_unix_listen(name, 0600) == -EADDRINUSE);
+	close(fd);
+	fd = bh_unix_listen(name, 0600); // nobody listens there any more: taken over
+	CHECK(fd >= 0);
+	close(fd);
+	unlink(name);
+	fd = open(name, O_CREAT | O_WRONLY, 0600);
+	CHECK(bh_unix_listen(name, 0600) == -EEXIST);
+	close(fd);
+	unlink(name);
+}
+
 int main(void)
 {
 	L = bh_loop_new(NULL);
@@ -307,6 +368,7 @@ int main(void)
 	t_bad_input();
 	t_queue();
 	t_registry();
+	t_listen();
 	close(srv);
 	unlink(path);
 	bh_loop_free(L);
