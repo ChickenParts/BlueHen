@@ -247,7 +247,7 @@ le_pairing() {
 	else
 		# The peer calls us, so we must be advertising before it starts.
 		# shellcheck disable=SC2086
-		if peer_start le $popts --initiate 02:00:00:00:00:01 --pair; then
+		if peer_start le $popts --initiate "${initiate:-02:00:00:00:00:01}" --pair; then
 			# shellcheck disable=SC2086
 			"$smp" "h4:$dir/hci.sock" serve $hopts --peer-log "$dir/peer.log" \
 				--peer-input "$dir/peer.in" --key "$dir/our.key" >"$dir/daemon.log" 2>&1 && ok=0
@@ -266,10 +266,13 @@ le_pairing() {
 		name="$name: keys $([ $keys = keys ] && echo equal || echo different)"
 	fi
 	[ "$keys" = "$key" ] || ok=1
+	[ -z "$also" ] || $also || ok=1
+	also=
 	result $ok "$name"
 	[ $ok = 0 ] || show_logs
 	peer_end
 }
+also= # something more that le_pairing checks, once
 
 # Every ability of Bumble's against every one of ours, with and without Secure
 # Connections, in both roles. Authenticated (someone in the middle would be noticed) as
@@ -309,6 +312,25 @@ le_pairing "smp: legacy because we offer no more, we pair" pair "--io none" "--i
 	'pair ok encrypted=1 authenticated=0 sc=0 key_size=16'
 le_pairing "smp: legacy because we offer no more, we are paired" serve "--io yesno" "--io yesno --sc 0" keys \
 	'pair ok encrypted=1 authenticated=0 sc=0 key_size=16' 'reconnected status=0 encrypted=1 key_size=16'
+# Our controller has no public address: we connect, pair and are found again with a static
+# random one, which is what Bumble must see and keep.
+us=C7:55:54:53:52:0A
+saw_us() {
+	grep -q "\"event\": \"connection\", \"address\": \"$us\"" "$dir/peer.log"
+}
+for sc in 1 0; do
+	again='secure ok encrypted=1 authenticated=1 sc=1 key_size=16'
+	[ $sc = 1 ] || again='secure lost encrypted=0' # Bumble's answer to legacy, as above
+	also=saw_us
+	le_pairing "smp: sc=$sc, we pair from a static address" pair "--io keyboard --sc $sc --no-public-address" \
+		"--io display --static $us" keys "pair ok encrypted=1 authenticated=1 sc=$sc key_size=16" "$again"
+	also=saw_us initiate=$us/random
+	le_pairing "smp: sc=$sc, we are paired under a static address" serve \
+		"--io keyboard --sc $sc --no-public-address" "--io display --static $us" keys \
+		"pair ok encrypted=1 authenticated=1 sc=$sc key_size=16" 'reconnected status=0 encrypted=1 key_size=16'
+	initiate=
+done
+
 for sc in 1 0; do
 	le_pairing "smp: sc=$sc, we pair, the peer refuses" pair "--io yesno --sc $sc --refuse" "" none \
 		'pair refused-there encrypted=0'

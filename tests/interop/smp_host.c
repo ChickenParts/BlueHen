@@ -14,11 +14,13 @@
 //   --passkey N        what to type when the other side shows nothing either
 //   --peer-log FILE    the peer's output, for the numbers it shows
 //   --peer-input FILE  the peer's input: the passkey it has to type, and "reconnect ADDR"
+//   --static ADDR      for a controller without a public address: our static random one
 //   --key FILE         where the keys go, each as the peer should print it
 //
 // One line per event on standard output, never a key or passkey. Exit status 0: the
 // script ran to its end, whatever the results.
 #include "bluehen/transport.h"
+#include "core/hci_wire.h"
 #include "core/secret.h"
 #include "proto/l2cap.h"
 #include "proto/smp.h"
@@ -42,7 +44,8 @@ static struct bh_links links;
 static struct bh_l2cap l2cap;
 static struct bh_smp smp;
 static bool serving, called, securing, offer_sc = true;
-static uint8_t peer[6];
+static uint8_t peer[6], own_static[6];
+static bool has_static;
 static int timer, status = 1;
 static uint16_t handle;
 static enum bh_io_cap cap = BH_IO_DISPLAY_YESNO;
@@ -79,9 +82,10 @@ static void tell_peer(const char *fmt, ...)
 // As LE peripheral, to be found: connectable undirected advertising.
 static void advertise(void)
 {
-	const uint8_t params[15] = { 0x20, 0, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7 }, on = 1;
+	const uint8_t params[15] = { 0x20, 0, 0x30, 0, 0, has_static, 0, 0, 0, 0, 0, 0, 0, 7 }, on = 1;
 	const uint8_t data[32] = { 3, 2, 0x01, 0x06 };
-	if (bh_hci_cmd(&hci, 0x2006, params, sizeof params, 0x100) || bh_hci_cmd(&hci, 0x2008, data, sizeof data, 0x100) ||
+	if ((has_static && bh_hci_cmd(&hci, BH_OP_LE_SET_RANDOM_ADDRESS, own_static, 6, 0x100)) ||
+	    bh_hci_cmd(&hci, 0x2006, params, sizeof params, 0x100) || bh_hci_cmd(&hci, 0x2008, data, sizeof data, 0x100) ||
 	    bh_hci_cmd(&hci, 0x200A, &on, 1, 0x100))
 		printf("not advertising\n");
 }
@@ -275,8 +279,9 @@ static void down(void *ctx, const struct bh_link *l, uint8_t reason)
 		if (serving) {
 			advertise();
 			// our address as btsim gives it to the first controller
-			tell_peer("reconnect %02X:%02X:%02X:%02X:%02X:%02X\n", hci.bdaddr[5], hci.bdaddr[4],
-				  hci.bdaddr[3], hci.bdaddr[2], hci.bdaddr[1], hci.bdaddr[0]);
+			const uint8_t *us = has_static ? own_static : hci.bdaddr;
+			tell_peer("reconnect %02X:%02X:%02X:%02X:%02X:%02X%s\n", us[5], us[4], us[3], us[2], us[1], us[0],
+				  has_static ? "/random" : "");
 			return;
 		}
 		if (bh_link_connect(&links, BH_LE, peer, true, bh_now_ns()) == 0)
@@ -372,7 +377,7 @@ static void deadline(void *arg)
 static int usage(void)
 {
 	fprintf(stderr, "usage: smp_host SPEC serve|pair ADDR [--io IO] [--sc 0] [--passkey N] [--peer-log F] "
-			"[--peer-input F] [--key F]\n");
+			"[--peer-input F] [--key F] [--static ADDR]\n");
 	return 2;
 }
 
@@ -403,6 +408,12 @@ int main(int argc, char **argv)
 			peer_log = v;
 		else if (!strcmp(o, "--peer-input"))
 			peer_input = v;
+		else if (!strcmp(o, "--static") &&
+			 sscanf(v, "%x:%x:%x:%x:%x:%x", &a[5], &a[4], &a[3], &a[2], &a[1], &a[0]) == 6) {
+			for (unsigned i = 0; i < 6; i++)
+				own_static[i] = (uint8_t)a[i];
+			has_static = true;
+		}
 		else if (!strcmp(o, "--sc"))
 			offer_sc = strcmp(v, "0") != 0;
 		else if (!strcmp(o, "--passkey"))
@@ -421,6 +432,8 @@ int main(int argc, char **argv)
 		return 1;
 	bh_hci_init(&hci, &hio);
 	bh_links_init(&links, &hci, &lio);
+	if (has_static && bh_link_own_address(&links, own_static))
+		return usage();
 	bh_l2cap_init(&l2cap, &hci, &links);
 	bh_smp_init(&smp, &l2cap, &links, bh_crypto_openssl(), &pio);
 	bh_smp_secure_connections(&smp, offer_sc);

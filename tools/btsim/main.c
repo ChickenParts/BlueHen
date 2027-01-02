@@ -1,10 +1,11 @@
 // btsim --listen PATH | --air PATH PATH2 [--addr ADDR] [--addr2 ADDR]
-//       [--refuse-scan-during-inquiry] [--peer SPEC]...
+//       [--no-public-address] [--refuse-scan-during-inquiry] [--peer SPEC]...
 // Serves a virtual controller as an H4 byte stream on a Unix socket, one host at a time;
 // each host gets a freshly powered controller. --air serves two of them, in range of each
 // other, so that two hosts can find, connect and pair with one another. --addr is the
 // first one's address, --addr2 the second's (by default the first's last octet plus one);
-// both have the same scripted peers and options.
+// both have the same scripted peers and options. --no-public-address makes the first one
+// an LE controller without a public address (the second keeps its own).
 //
 // SPEC: ADDR[,classic][,le][,random][,rssi=-50][,cod=0x240404][,name=TEXT|namehex=HEX]
 //       [,adv=HEX][,rsp=HEX][,eir=HEX][,interval=MS]
@@ -279,7 +280,7 @@ static void on_signal(int sig)
 static int usage(void)
 {
 	fprintf(stderr, "usage: btsim --listen PATH | --air PATH PATH2 [--addr ADDR] [--addr2 ADDR]\n"
-			"             [--refuse-scan-during-inquiry] [--peer SPEC]...\n");
+			"             [--no-public-address] [--refuse-scan-during-inquiry] [--peer SPEC]...\n");
 	return 2;
 }
 
@@ -289,7 +290,9 @@ int main(int argc, char **argv)
 	bool addr2_given = false;
 	parse_addr("02:00:00:00:00:01", cfg.addr);
 	for (int i = 1; i < argc; i++) {
-		if (!strcmp(argv[i], "--refuse-scan-during-inquiry")) {
+		if (!strcmp(argv[i], "--no-public-address")) {
+			cfg.no_public_addr = true;
+		} else if (!strcmp(argv[i], "--refuse-scan-during-inquiry")) {
 			cfg.refuse_scan_during_inquiry = true;
 		} else if (i + 1 >= argc) {
 			return usage();
@@ -326,6 +329,7 @@ int main(int argc, char **argv)
 		p->client = -1;
 		btsim_init(&p->sim, &cfg, sim_send, p);
 		if (i) {
+			p->sim.cfg.no_public_addr = false;
 			if (addr2_given)
 				memcpy(p->sim.cfg.addr, addr2, 6);
 			else

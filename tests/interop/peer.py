@@ -10,7 +10,7 @@ implementation of the other end.
     peer.py --connect SOCK             only the peer, on an H4 socket somebody serves
 
 Every event is one line of JSON on standard output. Standard input takes lines:
-`passkey N`, `pair`, `reconnect ADDR` (LE: connect and encrypt with the stored key),
+`passkey N`, `pair`, `reconnect ADDR[/random]` (LE: connect and encrypt with the stored key),
 `disconnect`, `quit`. SIGTERM ends it.
 
 The keys it prints are test keys.
@@ -446,12 +446,12 @@ def controller_pair():
     return first, second
 
 
-async def start_btsim(binary, path):
+async def start_btsim(binary, path, options=()):
     """btsim serving `path` and `path`.peer, when both are there."""
     for stale in (path, path + '.peer'):
         if os.path.exists(stale):
             os.unlink(stale)
-    process = subprocess.Popen([binary, '--air', path, path + '.peer'])
+    process = subprocess.Popen([binary, '--air', path, path + '.peer', *options])
     for _ in range(500):
         if os.path.exists(path + '.peer'):
             return process
@@ -469,7 +469,8 @@ async def command(peer, line, stop):
     if words[0] == 'passkey' and len(words) == 2 and words[1].isdigit():
         peer.delegate.typed.put_nowait(int(words[1]))
     elif words[0] == 'reconnect' and len(words) == 2:
-        await peer.device.encrypt(await peer.connect(words[1]))
+        address, _, kind = words[1].partition('/')
+        await peer.device.encrypt(await peer.connect(address, public=kind != 'random'))
     elif words[0] == 'pair' and peer.connection:
         await peer.pair(peer.connection)
     elif words[0] == 'disconnect' and peer.connection:
@@ -502,7 +503,8 @@ async def run(args):
 
     try:
         if args.listen and args.btsim:
-            btsim = await start_btsim(args.btsim, args.listen)
+            btsim = await start_btsim(args.btsim, args.listen,
+                                      ['--no-public-address'] if args.no_public_address else [])
             transports.append(await open_transport('unix-client:' + args.listen + '.peer'))
             source, sink = transports[0].source, transports[0].sink
         elif args.listen:
@@ -570,6 +572,8 @@ async def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--no-public-address', action='store_true',
+                        help="the other side's btsim controller has no public address")
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument('--listen', metavar='SOCK')
     where.add_argument('--connect', metavar='SOCK')
