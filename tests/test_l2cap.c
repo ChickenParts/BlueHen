@@ -1107,6 +1107,33 @@ static void t_timeouts(void)
 	struct cmd d = expect(CH, DISC_REQ); // and the peer is told
 	CHECK(conf.ok && IS(d, W(0x90), W(ours)));
 
+	// What the peer still sends to the channel given up does not reach the next one.
+	int next = bh_l2cap_connect(&C, CH, BH_PSM_SDP, &OPS, NULL);
+	req = expect(CH, CONN_REQ);
+	uint16_t newer = le16(req.d + 2);
+	CHECK(next > 0 && newer >= 0x40 && newer != ours);
+	SIG(CH, CONN_RSP, req.ident, W(0x91), W(newer), W(0), W(0));
+	conf = expect(CH, CONF_REQ);
+	SIG(CH, CONF_RSP, conf.ident, W(newer), W(0), W(0));
+	SIG(CH, CONF_REQ, 7, W(newer), W(0));
+	CHECK(count(OPEN) == 1);
+	rig_frame(CH, ours, (const uint8_t *)"old", 3, 0);
+	CHECK(count(RX) == 0);
+	rig_frame(CH, newer, (const uint8_t *)"new", 3, 0);
+	CHECK(count(RX) == 1 && last(RX)->ch == next);
+	// However many there have been, a number in use is not given out again.
+	for (unsigned i = 0; i < 70000; i++) {
+		int c = bh_l2cap_connect(&C, CH, BH_PSM_SDP, &OPS, NULL);
+		uint16_t cid = C.chan[c & 0xFF].scid;
+		if (c <= 0 || cid < 0x40 || cid == newer) {
+			CHECK(!"a number given out twice");
+			break;
+		}
+		bh_l2cap_close(&C, c);
+		req = expect(CH, CONN_REQ);
+		SIG(CH, CONN_RSP, req.ident, W(0), W(0), W(4), W(0));
+	}
+
 	// ours answered, but no request from the peer
 	with_classic();
 	ch = bh_l2cap_connect(&C, CH, BH_PSM_SDP, &OPS, NULL);

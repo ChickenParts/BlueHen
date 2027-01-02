@@ -37,6 +37,7 @@ struct bh_chan_ops {
 	// The channel can be used. `mtu_out` is the most bh_l2cap_send() takes; ATT and SMP
 	// have smaller limits of their own.
 	void (*open)(void *arg, int ch, uint16_t mtu_out);
+	// One SDU, until the callback returns or the link goes down from inside it.
 	void (*rx)(void *arg, int ch, const uint8_t *, size_t);
 	// Exactly once for every channel bh_l2cap_connect() returned or open() named.
 	void (*closed)(void *arg, int ch, int reason);
@@ -87,7 +88,7 @@ struct bh_l2cap {
 	struct bh_hci *hci;
 	struct bh_links *links;
 	uint64_t now;
-	uint16_t serial;
+	uint16_t serial, last_cid;
 	uint32_t gen;
 	unsigned turn; // which channel is told first that it can send
 	bool flushing;

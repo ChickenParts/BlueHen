@@ -159,7 +159,7 @@ static uint16_t some_cid(uint16_t h, uint8_t pick)
 	if (pick < 96)
 		return (h < 0x40) ? 5 : 1;
 	if (pick < 192)
-		return (uint16_t)(0x40 + pick % BH_CHANNELS_MAX);
+		return C.chan[pick % BH_CHANNELS_MAX].scid; // one that is open, or 0
 	return (uint16_t)(pick % 16);
 }
 

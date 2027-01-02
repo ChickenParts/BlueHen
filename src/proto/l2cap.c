@@ -61,6 +61,7 @@ enum { OPT_MTU = 1, OPT_FLUSH, OPT_QOS, OPT_MODE, OPT_FCS, OPT_FLOW_SPEC, OPT_WI
 #define NEVER UINT64_MAX
 #define CHANNELS (BH_CHANNELS_MAX + BH_CONN_MAX * BH_L2CAP_FIXED)
 #define GEN_MAX 0x7FFFFFu
+static_assert(CHANNELS <= 256, "a channel's name has eight bits for its place");
 
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
@@ -147,9 +148,18 @@ static void chan_take(struct bh_l2cap *l, struct bh_l2cap_chan *c, unsigned li)
 	c->link = (uint8_t)li;
 	l->gen = l->gen >= GEN_MAX ? 1 : l->gen + 1;
 	c->gen = l->gen;
-	c->scid = (uint16_t)(CID_DYNAMIC + (unsigned)(c - l->chan));
 	c->peer_mtu = DEFAULT_MTU;
 	c->rtx = c->limit = NEVER;
+}
+
+// A CID of ours for a dynamic channel: in turn, so that what still comes for one that
+// timed out does not reach the next one.
+static uint16_t new_cid(struct bh_l2cap *l, unsigned li)
+{
+	do
+		l->last_cid = l->last_cid < CID_DYNAMIC || l->last_cid == 0xFFFF ? CID_DYNAMIC : l->last_cid + 1;
+	while (BH_BOUND(BH_B_L2_CID_USED, by_cid(l, li, l->last_cid, false) != NULL));
+	return l->last_cid;
 }
 
 // A free dynamic channel this link may have: at most BH_CHANNELS_PER_LINK, and never one
@@ -174,7 +184,9 @@ static struct bh_l2cap_chan *chan_new(struct bh_l2cap *l, unsigned li)
 	if (BH_BOUND(BH_B_L2_PER_LINK, has[li] >= BH_CHANNELS_PER_LINK) ||
 	    BH_BOUND(BH_B_L2_RESERVED, used + owed >= BH_CHANNELS_MAX) || !empty)
 		return NULL;
+	uint16_t cid = new_cid(l, li);
 	chan_take(l, empty, li);
+	empty->scid = cid;
 	return empty;
 }
 
